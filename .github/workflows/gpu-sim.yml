@@ -1,0 +1,97 @@
+name: GPU Simulator
+
+# Optional, non-required check. The hosted runners have no GPU, so this builds
+# RAMA with CUDA and runs the ctest suite on a simulated NVIDIA H100
+# (https://github.com/pantheongpu/pantheonsim). A simulator cannot reproduce
+# hardware-specific behavior or timing, so it complements real-GPU testing and
+# does not replace it.
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - "include/**"
+      - "src/**"
+      - "test/**"
+      - "external/**"
+      - "CMakeLists.txt"
+      - ".github/workflows/gpu-sim.yml"
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  ctest:
+    name: ctest (CUDA 13.0 and simulated H100)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
+        with:
+          persist-credentials: false
+
+      - name: Install build dependencies
+        run: sudo apt-get update && sudo apt-get install -y ninja-build python3-dev
+
+      - name: Set up the simulated GPU and CUDA toolkit
+        uses: pantheongpu/setup-pantheonsim@deff5781e8adfd83dec98dd5242dcbc96a564773 # v0.1.10
+        with:
+          gpu: nvidia/h100
+          cuda-toolkit: "13.0"
+
+      # CMAKE_CUDA_ARCHITECTURES is OFF in CMakeLists.txt, so the architecture
+      # goes in through the flags: compute_90 embeds PTX only, which the
+      # simulator runs. The simulator also needs a shared CUDA runtime.
+      - name: Configure
+        run: |
+          cmake -S . -B build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_CUDA_COMPILER=/usr/local/cuda-13.0/bin/nvcc \
+            -DCUDAToolkit_ROOT=/usr/local/cuda-13.0 \
+            -DCMAKE_CUDA_FLAGS="-arch=compute_90" \
+            -DCMAKE_CUDA_RUNTIME_LIBRARY=Shared
+
+      - name: Build
+        run: cmake --build build -j3
+
+      # graph_gpu is left out: its is_single_orientation case passes
+      # std::vector iterators to a thrust::transform on device_vector storage,
+      # and that kernel stops with a device trap in the simulator.
+      # A wrong-architecture run can print a VirtualGPU error and exit 0, so the
+      # output is searched for that, for skipped tests and for the simulator's
+      # launch counters of every GPU test.
+      - name: Test
+        working-directory: build
+        run: |
+          st=0
+          vgpu run --counters ctest --no-tests=error --timeout 1200 --output-on-failure -V \
+            -E '^graph_gpu$' > ../ctest.out 2> ../ctest.err || st=$?
+          grep -E 'Test +#[0-9]+:|tests passed' ../ctest.out
+          cat ../ctest.err
+          if [ "$st" -ne 0 ]; then
+            grep -vF '[vgpu][counters]' ../ctest.out | tail -n 200
+            echo "::error::ctest exited with $st"; exit 1
+          fi
+          if grep -E 'VirtualGPU error|no CUDA-capable|Not Run|\*\*\*Skipped|Subprocess aborted' ../ctest.out ../ctest.err; then
+            echo "::error::simulator error, missing device or skipped test"; exit 1
+          fi
+          grep -qF '100% tests passed, 0 tests failed out of 26' ../ctest.out
+          grep -qF 'virtual GPU platform initialized: 1 x nvidia/h100' ../ctest.out ../ctest.err
+          for t in multicut_message_passing_gpu cc_gpu edge_contractions_gpu compute_offsets \
+                   compute_unique maximum_matching_gpu find_triangles_gpu find_quadrangles_gpu \
+                   find_pentagons_gpu conflicted_cycles_gpu dual_solver_gpu mst_boruvka_gpu \
+                   connected_components_gpu rama_solver_gpu; do
+            n=$(grep -oE "Test +#[0-9]+: $t " ../ctest.out | grep -oE '[0-9]+' | head -n 1)
+            [ -n "$n" ] || { echo "::error::$t did not run"; exit 1; }
+            c=$(grep -c "^$n: \[vgpu\]\[counters\] " ../ctest.out || true)
+            echo "$t: $c kernel launches"
+            [ "$c" -gt 0 ] || { echo "::error::no kernel launch in $t"; exit 1; }
+          done
+          for k in _Z4initiPKiS0_Pi _Z8compute1iPKiS0_PiS1_ _Z8compute2iPKiS0_PiS0_ _Z8compute3iPKiS0_PiS0_ _Z7flatteniPKiS0_Pi; do
+            grep -qF "[vgpu][counters] $k " ../ctest.out || { echo "::error::no launch of ECL-CC kernel $k"; exit 1; }
+          done
