@@ -113,9 +113,9 @@ inline void fill_triangles_for_edge(
 // ones valid; the dropped edges write nothing in the fill pass.
 //
 // Keeping a contiguous prefix rather than, say, a uniform stride over the
-// repulsive edges is deliberate: message passing tightens the bound by
-// reparametrizing among triangles that share edges, so a dense set of
-// triangles over few edges is worth more than the same number spread thinly.
+// repulsive edges is deliberate: the dual tightens the bound through triangles
+// that share edges, so a dense set of triangles over few edges is worth more
+// than the same number spread thinly.
 // Striding was measured and gave consistently weaker lower bounds.
 //
 // Returns the number of triangles to allocate.

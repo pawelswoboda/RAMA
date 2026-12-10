@@ -9,15 +9,16 @@ add_library(rama_cpu STATIC
     find_pentagons_cpu.cpp
     find_cycles_bfs_cpu.cpp
     find_cycles_mst_cpu.cpp
+    lifted_local_search_cpu.cpp
     maximum_matching_cpu.cpp
     mst_boruvka_cpu.cpp
     edge_contractions_cpu.cpp
     lifted_cut_constraints_cpu.cpp
+    lifted_ring_factors_cpu.cpp
     lifted_edge_contraction_cpu.cpp
     connected_components_cpu.cpp
     conflicted_cycles_cpu.cpp
-    multicut_message_passing_cpu.cpp
-    dual_solver_cpu.cpp
+    pdhg_dual_solver_cpu.cpp
     rama_solver_cpu.cpp)
 target_link_libraries(rama_cpu PUBLIC RAMA)
 
@@ -29,15 +30,16 @@ if(WITH_CUDA)
         find_pentagons_gpu.cu
         find_cycles_bfs_gpu.cu
         find_cycles_mst_gpu.cu
+        lifted_local_search_gpu.cu
         maximum_matching_gpu.cu
         mst_boruvka_gpu.cu
         edge_contractions_gpu.cu
         lifted_cut_constraints_gpu.cu
+        lifted_ring_factors_gpu.cu
         lifted_edge_contraction_gpu.cu
         connected_components_gpu.cu
         conflicted_cycles_gpu.cu
-        multicut_message_passing_gpu.cu
-        dual_solver_gpu.cu
+        pdhg_dual_solver_gpu.cu
         rama_solver_gpu.cu)
     target_compile_definitions(rama_gpu PRIVATE ${GPU_COMPILE_DEFINITIONS})
     target_link_libraries(rama_gpu PUBLIC RAMA CCCL::CCCL)

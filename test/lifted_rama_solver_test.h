@@ -3,10 +3,29 @@
 #include "rama_solver.h"
 #include "random_graph.h"
 #include "test.h"
+#include <functional>
 #include <vector>
 #include <set>
 #include <cmath>
 #include <iostream>
+
+// Lower bound of the D preset (several rounds of separation).
+template<template<typename> class VectorType>
+double lifted_dual_bound(const std::vector<int>& base_tails, const std::vector<int>& base_heads,
+                         const std::vector<float>& base_costs,
+                         const std::vector<int>& lifted_tails, const std::vector<int>& lifted_heads,
+                         const std::vector<float>& lifted_costs)
+{
+    Graph<VectorType> base_G(base_tails.begin(), base_tails.end(),
+                             base_heads.begin(), base_heads.end(),
+                             base_costs.begin(), base_costs.end());
+    Graph<VectorType> lifted_G(lifted_tails.begin(), lifted_tails.end(),
+                               lifted_heads.begin(), lifted_heads.end(),
+                               lifted_costs.begin(), lifted_costs.end());
+    multicut_solver_options opts("D");
+    opts.verbose = false;
+    return std::get<1>(rama_solver<VectorType>(base_G, lifted_G, opts));
+}
 
 template<template<typename> class VectorType>
 void test_lifted_path_with_repulsive_lifted_edge()
@@ -176,7 +195,6 @@ void test_lifted_4node_attractive_prevents_cuts()
                                lifted_costs.begin(), lifted_costs.end());
 
     multicut_solver_options opts("PD");
-    opts.num_outer_itr_dual = 5;
     opts.verbose = false;
 
     VectorType<int> node_mapping;
@@ -209,7 +227,11 @@ void test_lifted_4node_attractive_prevents_cuts()
             obj += lifted_costs[e];
 
     test(std::abs(obj - (-10.0)) < 1e-4, "4node: optimal objective should be -10 but is " + std::to_string(obj));
-    test(std::abs(lb - (-10.0)) < 1e-4, "4node: lower bound should be -10 but is " + std::to_string(lb));
+    test(lb <= -10.0 + 1e-2, "4node: lower bound above the optimum: " + std::to_string(lb));
+    // One round leaves the bound of PD between the cycle bound (-20) and the optimum; several rounds reach it.
+    const double d_lb = lifted_dual_bound<VectorType>(base_tails, base_heads, base_costs,
+                                                      lifted_tails, lifted_heads, lifted_costs);
+    test(std::abs(d_lb - (-10.0)) < 1e-2, "4node: D lower bound should be -10 but is " + std::to_string(d_lb));
 }
 
 template<template<typename> class VectorType>
@@ -250,7 +272,6 @@ void test_lifted_6node_two_lifted_edges()
                                lifted_costs.begin(), lifted_costs.end());
 
     multicut_solver_options opts("PD");
-    opts.num_outer_itr_dual = 5;
     opts.verbose = false;
 
     VectorType<int> node_mapping;
@@ -278,7 +299,10 @@ void test_lifted_6node_two_lifted_edges()
             obj += lifted_costs[e];
 
     test(std::abs(obj - (-10.0)) < 1e-4, "6node: optimal objective should be -10");
-    test(std::abs(lb - (-10.0)) < 1e-4, "6node: optimal lower bound should be -10");
+    test(lb <= -10.0 + 1e-2, "6node: lower bound above the optimum: " + std::to_string(lb));
+    const double d_lb = lifted_dual_bound<VectorType>(base_tails, base_heads, base_costs,
+                                                      lifted_tails, lifted_heads, lifted_costs);
+    test(std::abs(d_lb - (-10.0)) < 1e-2, "6node: D lower bound should be -10 but is " + std::to_string(d_lb));
 }
 
 template<template<typename> class VectorType>
@@ -392,8 +416,385 @@ void test_lifted_empty_equals_standard()
 }
 
 template<template<typename> class VectorType>
+double lifted_objective(const VectorType<int>& node_mapping, const RandomGraph& g)
+{
+    std::vector<int> m(node_mapping.size());
+    thrust::copy(node_mapping.begin(), node_mapping.end(), m.begin());
+    double obj = 0;
+    for (size_t e = 0; e < g.tails.size(); ++e)
+        if (m[g.tails[e]] != m[g.heads[e]])
+            obj += g.costs[e];
+    for (size_t e = 0; e < g.lifted_tails.size(); ++e)
+        if (m[g.lifted_tails[e]] != m[g.lifted_heads[e]])
+            obj += g.lifted_costs[e];
+    return obj;
+}
+
+template<template<typename> class VectorType>
+void test_lifted_local_search()
+{
+    // Path 0 - 1 - 2 with a strong repulsive lifted edge (0,2), see
+    // test_lifted_path_with_repulsive_lifted_edge. PD alone may stop at
+    // -4 (all separate); local search must reach the optimum -7.
+    RandomGraph path;
+    path.num_nodes = 3;
+    path.tails = {0, 1}; path.heads = {1, 2}; path.costs = {3.0f, 3.0f};
+    path.lifted_tails = {0}; path.lifted_heads = {2}; path.lifted_costs = {-10.0f};
+    {
+        Graph<VectorType> base_G(path.tails.begin(), path.tails.end(), path.heads.begin(),
+                                 path.heads.end(), path.costs.begin(), path.costs.end());
+        Graph<VectorType> lifted_G(path.lifted_tails.begin(), path.lifted_tails.end(),
+                                   path.lifted_heads.begin(), path.lifted_heads.end(),
+                                   path.lifted_costs.begin(), path.lifted_costs.end());
+        multicut_solver_options opts("PD");
+        opts.verbose = false;
+        opts.local_search_cycles = 5;
+        auto [node_mapping, lb, timeline] = rama_solver<VectorType>(base_G, lifted_G, opts);
+        test(std::abs(lifted_objective<VectorType>(node_mapping, path) - (-7.0)) < 1e-4,
+             "local search should reach the optimum -7");
+    }
+
+    // Random lifted instances: local search never increases the energy and
+    // keeps the bound below the energy (connectivity is validated by the solver).
+    for (unsigned seed = 0; seed < 5; ++seed)
+    {
+        RandomGraph g = generate_random_graph(40, 0.15, 0.2, seed);
+        std::set<std::pair<int,int>> base_edges;
+        for (size_t e = 0; e < g.tails.size(); ++e)
+            base_edges.insert({g.tails[e], g.heads[e]});
+        RandomGraph h = g;
+        h.lifted_tails.clear(); h.lifted_heads.clear(); h.lifted_costs.clear();
+        for (size_t e = 0; e < g.lifted_tails.size(); ++e)
+            if (!base_edges.count({g.lifted_tails[e], g.lifted_heads[e]}))
+            {
+                h.lifted_tails.push_back(g.lifted_tails[e]);
+                h.lifted_heads.push_back(g.lifted_heads[e]);
+                h.lifted_costs.push_back(g.lifted_costs[e]);
+            }
+        if (h.tails.empty() || h.lifted_tails.empty())
+            continue;
+
+        double objs[2], lbs[2];
+        for (int variant = 0; variant < 2; ++variant)
+        {
+            Graph<VectorType> base_G(h.num_nodes, h.tails.begin(), h.tails.end(),
+                                     h.heads.begin(), h.heads.end(), h.costs.begin(), h.costs.end());
+            Graph<VectorType> lifted_G(h.num_nodes, h.lifted_tails.begin(), h.lifted_tails.end(),
+                                       h.lifted_heads.begin(), h.lifted_heads.end(),
+                                       h.lifted_costs.begin(), h.lifted_costs.end());
+            multicut_solver_options opts("PD");
+            opts.verbose = false;
+            if (variant == 1)
+            {
+                opts.local_search_cycles = 5;
+                opts.local_search_multilevel = true;
+            }
+            auto [node_mapping, lb, timeline] = rama_solver<VectorType>(base_G, lifted_G, opts);
+            objs[variant] = lifted_objective<VectorType>(node_mapping, h);
+            lbs[variant] = lb;
+        }
+        test(objs[1] <= objs[0] + 1e-4, "local search must not increase the energy");
+        test(lbs[1] <= objs[1] + 1e-4, "lower bound should be <= objective after refinement");
+    }
+}
+
+// Optimum of a small lifted instance by enumerating all partitions into clusters that are
+// connected in the base graph.
+inline double brute_force_lifted_optimum(const RandomGraph& g)
+{
+    const int n = g.num_nodes;
+    std::vector<std::vector<int>> adj(n);
+    for (size_t e = 0; e < g.tails.size(); ++e)
+    {
+        adj[g.tails[e]].push_back(g.heads[e]);
+        adj[g.heads[e]].push_back(g.tails[e]);
+    }
+    std::vector<int> label(n, 0);
+    double best = 1e30;
+    std::function<void(int, int)> rec = [&](int v, int num_labels) {
+        if (v == n)
+        {
+            // every cluster must be connected in the base graph
+            std::vector<int> seen(n, 0);
+            int components = 0;
+            for (int s = 0; s < n; ++s)
+            {
+                if (seen[s]) continue;
+                ++components;
+                std::vector<int> stack = {s};
+                seen[s] = 1;
+                while (!stack.empty())
+                {
+                    const int a = stack.back(); stack.pop_back();
+                    for (int b : adj[a])
+                        if (!seen[b] && label[b] == label[a]) { seen[b] = 1; stack.push_back(b); }
+                }
+            }
+            if (components != num_labels)
+                return;
+            double obj = 0;
+            for (size_t e = 0; e < g.tails.size(); ++e)
+                if (label[g.tails[e]] != label[g.heads[e]]) obj += g.costs[e];
+            for (size_t e = 0; e < g.lifted_tails.size(); ++e)
+                if (label[g.lifted_tails[e]] != label[g.lifted_heads[e]]) obj += g.lifted_costs[e];
+            best = std::min(best, obj);
+            return;
+        }
+        for (int l = 0; l <= num_labels; ++l)
+        {
+            label[v] = l;
+            rec(v + 1, std::max(num_labels, l + 1));
+        }
+    };
+    rec(0, 0);
+    return best;
+}
+
+template<template<typename> class VectorType>
+void test_lifted_ring_factors()
+{
+    // Ring factors and K4 cutting planes must keep the bound valid: lb <= optimum <= obj.
+    for (unsigned seed = 0; seed < 8; ++seed)
+    {
+        RandomGraph g = generate_random_graph(8, 0.35, 0.5, seed);
+        std::set<std::pair<int,int>> base_edges;
+        for (size_t e = 0; e < g.tails.size(); ++e)
+            base_edges.insert({g.tails[e], g.heads[e]});
+        RandomGraph h = g;
+        h.lifted_tails.clear(); h.lifted_heads.clear(); h.lifted_costs.clear();
+        for (size_t e = 0; e < g.lifted_tails.size(); ++e)
+            if (!base_edges.count({g.lifted_tails[e], g.lifted_heads[e]}))
+            {
+                h.lifted_tails.push_back(g.lifted_tails[e]);
+                h.lifted_heads.push_back(g.lifted_heads[e]);
+                h.lifted_costs.push_back(g.lifted_costs[e]);
+            }
+        if (h.tails.empty() || h.lifted_tails.empty())
+            continue;
+        const double opt = brute_force_lifted_optimum(h);
+
+        for (const int k4_factors : {0, 8})
+        {
+            Graph<VectorType> base_G(h.num_nodes, h.tails.begin(), h.tails.end(),
+                                     h.heads.begin(), h.heads.end(), h.costs.begin(), h.costs.end());
+            Graph<VectorType> lifted_G(h.num_nodes, h.lifted_tails.begin(), h.lifted_tails.end(),
+                                       h.lifted_heads.begin(), h.lifted_heads.end(),
+                                       h.lifted_costs.begin(), h.lifted_costs.end());
+            multicut_solver_options opts("PD");
+            opts.verbose = false;
+            opts.ring_radius = 3;
+            opts.k4_factors = k4_factors;
+            auto [node_mapping, lb, timeline] = rama_solver<VectorType>(base_G, lifted_G, opts);
+            const double obj = lifted_objective<VectorType>(node_mapping, h);
+            test(lb <= opt + 1e-3, "ring factors: lower bound must not exceed the optimum");
+            test(obj >= opt - 1e-3, "ring factors: objective below the optimum");
+        }
+    }
+}
+
+template<template<typename> class VectorType>
+void test_pdhg_dual()
+{
+    // The PDHG lower bound must be valid (lb <= optimum <= obj), with and without ring factors and
+    // with decoded rounding costs, and must not be worse than the trivial bound (sum of negative costs).
+    for (unsigned seed = 0; seed < 8; ++seed)
+    {
+        RandomGraph g = generate_random_graph(8, 0.35, 0.5, seed);
+        std::set<std::pair<int,int>> base_edges;
+        for (size_t e = 0; e < g.tails.size(); ++e)
+            base_edges.insert({g.tails[e], g.heads[e]});
+        RandomGraph h = g;
+        h.lifted_tails.clear(); h.lifted_heads.clear(); h.lifted_costs.clear();
+        for (size_t e = 0; e < g.lifted_tails.size(); ++e)
+            if (!base_edges.count({g.lifted_tails[e], g.lifted_heads[e]}))
+            {
+                h.lifted_tails.push_back(g.lifted_tails[e]);
+                h.lifted_heads.push_back(g.lifted_heads[e]);
+                h.lifted_costs.push_back(g.lifted_costs[e]);
+            }
+        if (h.tails.empty() || h.lifted_tails.empty())
+            continue;
+        const double opt = brute_force_lifted_optimum(h);
+        double trivial = 0.0;
+        for (const float c : h.costs) trivial += std::min(c, 0.0f);
+        for (const float c : h.lifted_costs) trivial += std::min(c, 0.0f);
+
+        for (const int ring_radius : {0, 3})
+        for (const int decode : {0, 2})
+        {
+            Graph<VectorType> base_G(h.num_nodes, h.tails.begin(), h.tails.end(),
+                                     h.heads.begin(), h.heads.end(), h.costs.begin(), h.costs.end());
+            Graph<VectorType> lifted_G(h.num_nodes, h.lifted_tails.begin(), h.lifted_tails.end(),
+                                       h.lifted_heads.begin(), h.lifted_heads.end(),
+                                       h.lifted_costs.begin(), h.lifted_costs.end());
+            multicut_solver_options opts("PD");
+            opts.verbose = false;
+            opts.ring_radius = ring_radius;
+            opts.pdhg_decode = decode;
+            auto [node_mapping, lb, timeline] = rama_solver<VectorType>(base_G, lifted_G, opts);
+            const double obj = lifted_objective<VectorType>(node_mapping, h);
+            test(lb <= opt + 1e-3, "pdhg: lower bound must not exceed the optimum");
+            test(lb >= trivial - 1e-3, "pdhg: lower bound below the trivial bound");
+            test(obj >= opt - 1e-3, "pdhg: objective below the optimum");
+        }
+        {   // several separation rounds with primal cycles
+            Graph<VectorType> base_G(h.num_nodes, h.tails.begin(), h.tails.end(),
+                                     h.heads.begin(), h.heads.end(), h.costs.begin(), h.costs.end());
+            Graph<VectorType> lifted_G(h.num_nodes, h.lifted_tails.begin(), h.lifted_tails.end(),
+                                       h.lifted_heads.begin(), h.lifted_heads.end(),
+                                       h.lifted_costs.begin(), h.lifted_costs.end());
+            multicut_solver_options opts("D");
+            opts.verbose = false;
+            opts.pdhg_primal_cycles = 8;
+            auto [node_mapping, lb, timeline] = rama_solver<VectorType>(base_G, lifted_G, opts);
+            test(lb <= opt + 1e-3, "pdhg primal cycles: lower bound must not exceed the optimum");
+            test(lb >= trivial - 1e-3, "pdhg primal cycles: lower bound below the trivial bound");
+        }
+        for (const int variant : {0, 1, 2, 3})
+        {   // band stars (with pruning of inactive hidden triangles): slack 0, slack 2, max dist, sparse
+            Graph<VectorType> base_G(h.num_nodes, h.tails.begin(), h.tails.end(),
+                                     h.heads.begin(), h.heads.end(), h.costs.begin(), h.costs.end());
+            Graph<VectorType> lifted_G(h.num_nodes, h.lifted_tails.begin(), h.lifted_tails.end(),
+                                       h.lifted_heads.begin(), h.lifted_heads.end(),
+                                       h.lifted_costs.begin(), h.lifted_costs.end());
+            multicut_solver_options opts("D");
+            opts.verbose = false;
+            opts.pdhg_primal_cycles = 8;
+            opts.pdhg_band_slack = variant == 0 ? 0 : 2;
+            if (variant == 2)
+            {
+                opts.pdhg_band_max_dist = 3;
+                opts.pdhg_band_ratio = 0.0f;
+            }
+            if (variant == 3)
+                opts.pdhg_band_sparse = 2;
+            auto [node_mapping, lb, timeline] = rama_solver<VectorType>(base_G, lifted_G, opts);
+            test(lb <= opt + 1e-3, "pdhg band stars: lower bound must not exceed the optimum");
+            test(lb >= trivial - 1e-3, "pdhg band stars: lower bound below the trivial bound");
+        }
+    }
+}
+
+template<template<typename> class VectorType>
+void test_pdhg_factor_rows_dedup()
+{
+    // Path 0 - 1 - 2 (base) with lifted edge (0, 2): one cut factor B = {01, 12}, L = {02}. Adding the
+    // same factor again (as the separation does when the dual did not change) must not add rows.
+    std::vector<int> bi = {0, 1}, bj = {1, 2}, li = {0}, lj = {2};
+    std::vector<float> bc = {-1.0f, -1.0f}, lc = {2.0f};
+    Graph<VectorType> base_G(3, bi.begin(), bi.end(), bj.begin(), bj.end(), bc.begin(), bc.end());
+    Graph<VectorType> lifted_G(3, li.begin(), li.end(), lj.begin(), lj.end(), lc.begin(), lc.end());
+    Graph<VectorType> union_G = create_union_graph(base_G, lifted_G);
+    auto edge_index = [](const Graph<VectorType>& G, const int a, const int b) {
+        std::vector<int> t(G.get_tails().size()), h(G.get_heads().size());
+        thrust::copy(G.get_tails().begin(), G.get_tails().end(), t.begin());
+        thrust::copy(G.get_heads().begin(), G.get_heads().end(), h.begin());
+        for (size_t e = 0; e < t.size(); ++e)
+            if (t[e] == a && h[e] == b) return (int)e;
+        return -1;
+    };
+    std::vector<int> bo = {0, 2}, be = {edge_index(base_G, 0, 1), edge_index(base_G, 1, 2)};
+    std::vector<int> lo = {0, 1}, le = {edge_index(lifted_G, 0, 2)};
+    test(be[0] >= 0 && be[1] >= 0 && le[0] >= 0, "pdhg dedup test: edges not found");
+    LiftedCutFactors<VectorType> f;
+    f.num_factors = 1;
+    f.base_offsets = VectorType<int>(bo.begin(), bo.end());
+    f.base_edge_idx = VectorType<int>(be.begin(), be.end());
+    f.lifted_offsets = VectorType<int>(lo.begin(), lo.end());
+    f.lifted_edge_idx = VectorType<int>(le.begin(), le.end());
+    pdhg_lp<VectorType> lp;
+    lp.init(union_G, 0.03f);
+    test(lp.add_factor_rows(f, base_G, lifted_G) == 1, "pdhg: the first factor row must be added");
+    test(lp.add_factor_rows(f, base_G, lifted_G) == 0, "pdhg: a known factor row must not be added again");
+    test(lp.num_rows() == 1 && (int)lp.cf_row_begin.size() == 1, "pdhg: one row and one factor expected");
+}
+
+template<template<typename> class VectorType>
+void test_lifted_fusion()
+{
+    // Fusion keeps the decomposition of PD among its proposals and returns the best one: on random
+    // instances it is never worse than PD, and on small ones never better than the optimum.
+    auto without_parallel_lifted = [](const RandomGraph& g) {
+        std::set<std::pair<int,int>> base_edges;
+        for (size_t e = 0; e < g.tails.size(); ++e)
+            base_edges.insert({g.tails[e], g.heads[e]});
+        RandomGraph h = g;
+        h.lifted_tails.clear(); h.lifted_heads.clear(); h.lifted_costs.clear();
+        for (size_t e = 0; e < g.lifted_tails.size(); ++e)
+            if (!base_edges.count({g.lifted_tails[e], g.lifted_heads[e]}))
+            {
+                h.lifted_tails.push_back(g.lifted_tails[e]);
+                h.lifted_heads.push_back(g.lifted_heads[e]);
+                h.lifted_costs.push_back(g.lifted_costs[e]);
+            }
+        return h;
+    };
+    auto solve = [](const RandomGraph& h, const bool fusion, const std::string& mode, const bool ls, const int field = 0) {
+        Graph<VectorType> base_G(h.num_nodes, h.tails.begin(), h.tails.end(),
+                                 h.heads.begin(), h.heads.end(), h.costs.begin(), h.costs.end());
+        Graph<VectorType> lifted_G(h.num_nodes, h.lifted_tails.begin(), h.lifted_tails.end(),
+                                   h.lifted_heads.begin(), h.lifted_heads.end(),
+                                   h.lifted_costs.begin(), h.lifted_costs.end());
+        multicut_solver_options opts("PD");
+        opts.verbose = false;
+        if (ls)
+            opts.local_search_cycles = 5;
+        opts.fusion = fusion;
+        opts.fusion_mode = mode;
+        opts.fusion_random = 3;
+        opts.fusion_field = field;
+        opts.fusion_orig = true;
+        auto [node_mapping, lb, timeline] = rama_solver<VectorType>(base_G, lifted_G, opts);
+        return std::make_pair(lifted_objective<VectorType>(node_mapping, h), lb);
+    };
+    for (unsigned seed = 0; seed < 6; ++seed)
+    {
+        RandomGraph h = without_parallel_lifted(generate_random_graph(9, 0.35, 0.5, seed));
+        if (h.tails.empty() || h.lifted_tails.empty())
+            continue;
+        const double opt = brute_force_lifted_optimum(h);
+        const double pd = solve(h, false, "all", false).first;
+        for (const std::string mode : {"all", "seq", "both"})
+        {
+            auto [obj, lb] = solve(h, true, mode, false);
+            test(obj >= opt - 1e-3, "fusion: objective below the optimum");
+            test(obj <= pd + 1e-4, "fusion: worse than PD");
+            test(lb <= obj + 1e-3, "fusion: lower bound above the objective");
+        }
+        // the chain of region-perturbed proposals is fused with the main one: never worse than without
+        const double seq = solve(h, true, "seq", false).first;
+        const double field = solve(h, true, "seq", false, 3).first;
+        test(field >= opt - 1e-3, "fusion field: objective below the optimum");
+        test(field <= seq + 1e-4, "fusion field: worse than without the field chain");
+    }
+    for (unsigned seed = 0; seed < 3; ++seed)
+    {
+        RandomGraph h = without_parallel_lifted(generate_random_graph(40, 0.15, 0.2, seed));
+        if (h.tails.empty() || h.lifted_tails.empty())
+            continue;
+        const double pd = solve(h, false, "all", true).first;
+        test(solve(h, true, "seq", true).first <= pd + 1e-4, "fusion: worse than PD with local search");
+    }
+}
+
+template<template<typename> class VectorType>
 void run_all_lifted_rama_solver_tests()
 {
+    test_lifted_fusion<VectorType>();
+    std::cout << "test_lifted_fusion passed\n";
+
+    test_lifted_local_search<VectorType>();
+    std::cout << "test_lifted_local_search passed\n";
+
+    test_lifted_ring_factors<VectorType>();
+    std::cout << "test_lifted_ring_factors passed\n";
+
+    test_pdhg_dual<VectorType>();
+    std::cout << "test_pdhg_dual passed\n";
+
+    test_pdhg_factor_rows_dedup<VectorType>();
+    std::cout << "test_pdhg_factor_rows_dedup passed\n";
+
     test_lifted_path_with_repulsive_lifted_edge<VectorType>();
     std::cout << "test_lifted_path_with_repulsive_lifted_edge passed\n";
 

@@ -73,6 +73,26 @@ def test_cpu_bounds_bracket_optimum():
         assert lb <= opt + 1e-3 and opt <= obj + 1e-3, (lb, opt, obj)
 
 
+def test_cpu_local_search_never_worse():
+    for seed in range(5):
+        i, j, costs = random_graph(50, 200, seed)
+        _, _, obj = check_solution(rama_py.rama_cpu, 50, i, j, costs, rama_py.multicut_solver_options("PD"))
+        opts = rama_py.multicut_solver_options("PD")
+        opts.local_search_cycles = 5
+        opts.local_search_multilevel = True
+        _, _, obj_ls = check_solution(rama_py.rama_cpu, 50, i, j, costs, opts)
+        assert obj_ls <= obj + 1e-3, (obj_ls, obj)
+
+
+def test_cpu_pdhg_bounds_bracket_optimum():
+    for seed in range(5):
+        i, j, costs = random_graph(7, 15, seed)
+        opts = rama_py.multicut_solver_options("PD")
+        _, lb, obj = check_solution(rama_py.rama_cpu, 7, i, j, costs, opts)
+        opt = brute_force_optimum(7, i, j, costs)
+        assert lb <= opt + 1e-3 and opt <= obj + 1e-3, (lb, opt, obj)
+
+
 def test_cpu_lower_bound_only():
     i, j, costs = random_graph(30, 100, 0)
     _, lb, _, _ = rama_py.rama_cpu(i, j, costs, rama_py.multicut_solver_options("D"))

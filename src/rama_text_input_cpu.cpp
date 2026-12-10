@@ -6,6 +6,7 @@
 #include "multicut_solver_options.h"
 #include "rama_utils.h"
 #include <chrono>
+#include <fstream>
 #include <algorithm>
 
 int main(int argc, char** argv)
@@ -43,6 +44,12 @@ int main(int argc, char** argv)
         double obj = get_obj(h_node_mapping, inst.i, inst.j, inst.costs);
         obj += get_obj(h_node_mapping, inst.lifted_i, inst.lifted_j, inst.lifted_costs);
         std::cout << "\tcost w.r.t original objective: " << obj << "\n";
+        if (!opts.output_sol_file.empty())
+        {
+            std::ofstream out(opts.output_sol_file);
+            for (const int l : h_node_mapping)
+                out << l << "\n";
+        }
     }
     std::cout << "\tfinal lower bound: " << lb << "\n";
     std::cout << "\tCPU compute time: " << dur << "ms\n";

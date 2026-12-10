@@ -113,7 +113,7 @@ Graph<VectorType> create_union_graph(
 // Extract reparametrized costs from the union graph back into separate
 // base and lifted graphs.
 //
-// After dual_solver reparametrizes the union graph (potentially adding diagonal
+// After the dual solver reparametrizes the union graph (potentially adding diagonal
 // edges from triangulation), this function:
 // 1. Extracts base edge costs by matching edge pairs via binary search
 // 2. Returns everything else as lifted (original lifted + new diagonals)

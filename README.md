@@ -88,20 +88,30 @@ The default set of parameters are defined [here](include/multicut_solver_options
  - **Fast purely primal algorithm (P)**:
  This algorithm can be slightly worse than sequential CPU heuristics but is 30 to 50 times faster (on GPU).
 	```bash
-	./rama_text_input_gpu -f <PATH_TO_MULTICUT_INSTANCE> 0 0 0 0
+	./rama_text_input_gpu -i <PATH_TO_MULTICUT_INSTANCE> -s P
 	```
 - **Better quality primal algorithm (PD+)** :
 This algorithm can even be better than CPU solvers in terms of solution quality as it uses dual information. Still, it is 5 to 10 faster than best CPU solver (on GPU).
 	```bash
-	./rama_text_input_gpu -f <PATH_TO_MULTICUT_INSTANCE> 5 10 5 10
+	./rama_text_input_gpu -i <PATH_TO_MULTICUT_INSTANCE> -s PD+
 	```
 - **Dual algorithm (D)**:
 Use this algorithm for only computing the lower bound. Our lower bounds are slightly better than [ICP](http://proceedings.mlr.press/v80/lange18a.html) and are computed up to 100 times faster (on GPU).
 	```bash
-	./rama_text_input_gpu -f <PATH_TO_MULTICUT_INSTANCE> 5 10 0 0 5 --only_lb
+	./rama_text_input_gpu -i <PATH_TO_MULTICUT_INSTANCE> -s D
 	```
 
 All parameter variants work with both `rama_text_input_gpu` and `rama_text_input_cpu`. Run `./rama_text_input_gpu --help` or `./rama_text_input_cpu --help` for details.
+
+- **Local search** (off by default):
+After contraction, the clustering can be refined by parallel node moves between clusters followed by greedy merging (`--local-search-cycles 5`), optionally moving whole groups of the contraction hierarchy first (`--ls-multilevel`). Local search never increases the energy and works for multicut and lifted multicut, on CPU and GPU. In Python, set `opts.local_search_cycles` and `opts.local_search_multilevel`.
+	```bash
+	./rama_text_input_gpu -i <PATH_TO_INSTANCE> -s PD --local-search-cycles 5 --ls-multilevel
+	```
+- **Stronger lifted relaxation** (off by default):
+`--ring-radius r` adds lifted connectivity constraints ("if u and v are joined, u or v is joined with some node of every breadth-first layer around u", layers up to depth r) to the lower bound. They matter when attractive lifted edges span repulsive base edges; on image segmentation instances they are rarely violated. `--k4-factors 64` adds facets of the clique partitioning polytope of 4-cliques as cutting planes, which tightens the bound a lot on dense or frustrated instances but not on image segmentation instances.
+- **Dual solver**: the lower bound is computed with a first-order LP solver (restarted Halpern PDHG) on the separated cycle and lifted cut inequalities. `--num-dual-itr-lb` / `--num-dual-itr-primal` set the PDHG iterations per separation round for the lower bound / on every contraction level, `--num-outer-itr-dual` the separation rounds, `--pdhg-omega` the primal weight. For the primal heuristic (PD, PD+), the dual is rewritten in factor form (one factor per triangle and lifted cut) and two passes move the min-marginals of the factors onto the edges (`--pdhg-decode`, default 2): the contraction continues on the reparametrized edge costs, and the plain reduced costs leave out the part of the costs that the dual has moved into the inequalities (200 BSDS lifted multicut instances: 2.3% worse without the decode). `--pdhg-primal-cycles L` (off by default) additionally separates cycles of up to L edges that the rounded primal solution violates; these are long cycles around open boundaries that the cycle search misses (BSDS 80x80 crop, 10 rounds: -995 -> -981). They need many separation rounds: with `--num-outer-itr-dual 25 --num-dual-itr-lb 400 --pdhg-primal-cycles 32` the bound on all 200 BSDS lifted instances is 8.8% tighter than the bound of the former message passing solver (6.0% with the D preset), at about 1.5 min per image on an RTX 4090 (e.g. 104010: -686, best known solution -561).
+  Earlier versions computed the bound by message passing (dual block coordinate ascent on triangle and cut factors). It was removed: it stalls below the LP value, while PDHG converges to it (200 BSDS lifted instances, D preset, RTX 4090: 6.0% tighter at 1.4x the time, with `--num-outer-itr-dual 3` 4.4% tighter at 0.55x the time; plain multicut: about the same bounds, 7-40x faster on knott-3d, slightly weaker on CREMI), and PD is on par or slightly better with it (200 BSDS lifted instances, RTX 4090: -5,504,855 vs -5,496,463 at 20% less time).
 
 
 ## PyTorch support (Optional):

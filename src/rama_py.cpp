@@ -99,8 +99,15 @@ PYBIND11_MODULE(rama_py, m) {
         .def_readwrite("dump_timeline", &multicut_solver_options::dump_timeline)
         .def_readwrite("sanitize_graph", &multicut_solver_options::sanitize_graph)
         .def_readwrite("use_lifted_cut_constraints", &multicut_solver_options::use_lifted_cut_constraints)
-        .def_readwrite("cut_factor_budget_ratio", &multicut_solver_options::cut_factor_budget_ratio)
         .def_readwrite("max_raw_triangles", &multicut_solver_options::max_raw_triangles)
+        .def_readwrite("local_search_cycles", &multicut_solver_options::local_search_cycles)
+        .def_readwrite("local_search_rounds", &multicut_solver_options::local_search_rounds)
+        .def_readwrite("local_search_multilevel", &multicut_solver_options::local_search_multilevel)
+        .def_readwrite("k4_factors", &multicut_solver_options::k4_factors)
+        .def_readwrite("pdhg_omega", &multicut_solver_options::pdhg_omega)
+        .def_readwrite("pdhg_restart_period", &multicut_solver_options::pdhg_restart_period)
+        .def_readwrite("pdhg_decode", &multicut_solver_options::pdhg_decode)
+        .def_readwrite("pdhg_primal_cycles", &multicut_solver_options::pdhg_primal_cycles)
         .def("__repr__", [](const multicut_solver_options &a) {
             return a.get_string();
         });
