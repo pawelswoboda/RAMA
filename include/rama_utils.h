@@ -37,21 +37,6 @@ inline int get_cuda_device()
     return 0; // Get first possible GPU. CUDA_VISIBLE_DEVICES automatically masks the rest of GPUs.
 }
 
-inline void print_gpu_memory_stats()
-{
-    size_t free, total;
-    cudaMemGetInfo(&free, &total);
-    std::cout<<"Total memory(MB): "<<total / (1024 * 1024)<<", Free(MB): "<<free / (1024 * 1024)<<std::endl;
-}
-
-inline void checkCudaError(cudaError_t status, std::string errorMsg)
-{
-    if (status != cudaSuccess) {
-        std::cout << "CUDA error: " << errorMsg << ", status" <<cudaGetErrorString(status) << std::endl;
-        throw std::exception();
-    }
-}
-
 inline void initialize_gpu(bool verbose = false)
 {
     const int cuda_device = get_cuda_device();
@@ -62,45 +47,6 @@ inline void initialize_gpu(bool verbose = false)
         cudaGetDeviceProperties(&prop, cuda_device);
         std::cout << "Going to use " << prop.name << " " << prop.major << "." << prop.minor << ", device number " << cuda_device << "\n";
     }
-}
-
-// float atomicMax
-__device__ __forceinline__ float atomicMax(float *address, float val)
-{
-    int ret = __float_as_int(*address);
-    while(val > __int_as_float(ret))
-    {
-        int old = ret;
-        if((ret = atomicCAS((int *)address, old, __float_as_int(val))) == old)
-            break;
-    }
-    return __int_as_float(ret);
-}
-
-// Assumes a symmetric CSR matrix.
-// Initialize v1_mid_edge_index by row_offsets[v1] and v2_mid_edge_index by row_offsets[v2].
-__device__ inline int compute_lowest_common_neighbour(const int v1, const int v2,
-                                            const int* const __restrict__ row_offsets,
-                                            const int* const __restrict__ col_ids,
-                                            const float* const __restrict__ data,
-                                            int& v1_mid_edge_index, int& v2_mid_edge_index)
-{
-    while(v1_mid_edge_index < row_offsets[v1 + 1] && v2_mid_edge_index < row_offsets[v2 + 1])
-    {
-        const int v1_n = col_ids[v1_mid_edge_index];
-        const int v2_n = col_ids[v2_mid_edge_index];
-        if (v1_n == v2_n)
-        {
-            ++v1_mid_edge_index;
-            ++v2_mid_edge_index;
-            return v1_n;
-        }
-        if (v1_n < v2_n)
-            ++v1_mid_edge_index;
-        if (v1_n > v2_n)
-            ++v2_mid_edge_index;
-    }
-    return -1;
 }
 #endif // __CUDACC__
 
@@ -217,19 +163,6 @@ inline VectorType<int> compress_label_sequence(const VectorType<int>& data, cons
     return result;
 }
 
-struct compute_lb
-{
-    RAMA_HOST_DEVICE double operator()(const float& val) const
-    {
-        return val < 0.0 ? val : 0.0;
-    }
-};
-
-inline double get_lb(const thrust::device_vector<float>& costs)
-{
-    return thrust::transform_reduce(costs.begin(), costs.end(), compute_lb(), 0.0, thrust::plus<double>());
-}
-
 inline double get_obj(const std::vector<int>& h_node_mapping, const std::vector<int>& i, const std::vector<int>& j, const std::vector<float>& costs)
 {
     double obj = 0;
@@ -243,30 +176,6 @@ inline double get_obj(const std::vector<int>& h_node_mapping, const std::vector<
             obj += c;
     }
     return obj;
-}
-
-struct remove_reverse_edges_func {
-    RAMA_HOST_DEVICE
-        inline int operator()(const thrust::tuple<int,int,float> e)
-        {
-            return thrust::get<0>(e) >= thrust::get<1>(e);
-        }
-};
-
-inline std::tuple<thrust::device_vector<int>, thrust::device_vector<int>, thrust::device_vector<float>> to_directed(const thrust::device_vector<int>& i_symm, const thrust::device_vector<int>& j_symm, const thrust::device_vector<float>& costs_symm)
-{
-    assert(i_symm.size() == j_symm.size() && i_symm.size() == costs_symm.size());
-    thrust::device_vector<int> i = i_symm;
-    thrust::device_vector<int> j = j_symm;
-    thrust::device_vector<float> costs = costs_symm;
-    auto first = thrust::make_zip_iterator(thrust::make_tuple(i.begin(), j.begin(), costs.begin()));
-    auto last = thrust::make_zip_iterator(thrust::make_tuple(i.end(), j.end(), costs.end()));
-    auto new_last = thrust::remove_if(first, last, remove_reverse_edges_func());
-    i.resize(std::distance(first, new_last));
-    j.resize(std::distance(first, new_last));
-    costs.resize(std::distance(first, new_last)); 
-
-    return {i, j, costs};
 }
 
 struct sort_edge_nodes_func
@@ -338,75 +247,6 @@ inline void coo_sorting(VectorType<int>& i, VectorType<int>& j, VectorType<float
     thrust::sort_by_key(first, last, data.begin());
 }
 
-struct triangle_duplicate_nodes
-{
-    RAMA_HOST_DEVICE
-        bool operator()(const thrust::tuple<int,int,int>& t)
-        {
-            return thrust::get<0>(t) == thrust::get<1>(t) || 
-                thrust::get<0>(t) == thrust::get<2>(t) ||
-                thrust::get<1>(t) == thrust::get<2>(t);
-        }
-};
-
-struct sort_triangle_nodes_func
-{
-    RAMA_HOST_DEVICE
-        void operator()(const thrust::tuple<int&,int&,int&> t)
-        {
-            int& x = thrust::get<0>(t);
-            int& y = thrust::get<1>(t);
-            int& z = thrust::get<2>(t);
-            const int smallest = thrust::min(thrust::min(x, y), z);
-            const int middle = thrust::max(thrust::min(x,y), thrust::min(thrust::max(x,y),z));
-            const int largest = thrust::max(thrust::max(x, y), z);
-            assert(smallest < middle && middle < largest);
-            x = smallest;
-            y = middle;
-            z = largest;
-        }
-};
-
-inline void normalize_triangles(thrust::device_vector<int>& t1, thrust::device_vector<int>& t2, thrust::device_vector<int>& t3)
-{
-    
-    // bring triangles into normal form (first node < second node < third node)
-    {
-        auto first = thrust::make_zip_iterator(thrust::make_tuple(t1.begin(), t2.begin(), t3.begin()));
-        auto last = thrust::make_zip_iterator(thrust::make_tuple(t1.end(), t2.end(), t3.end()));
-        auto new_last = thrust::remove_if(first, last, triangle_duplicate_nodes());
-        thrust::for_each(first, new_last, sort_triangle_nodes_func());
-        t1.resize(std::distance(first, new_last)); 
-        t2.resize(std::distance(first, new_last)); 
-        t3.resize(std::distance(first, new_last)); 
-    }
-
-    // sort triangles and remove duplicates
-    {
-        coo_sorting<thrust::device_vector>(t1, t2, t3);
-        assert(thrust::is_sorted(t1.begin(), t1.end()));
-        auto first = thrust::make_zip_iterator(thrust::make_tuple(t1.begin(), t2.begin(), t3.begin()));
-        auto last = thrust::make_zip_iterator(thrust::make_tuple(t1.end(), t2.end(), t3.end()));
-        auto new_last = thrust::unique(first, last);
-        t1.resize(std::distance(first, new_last)); 
-        t2.resize(std::distance(first, new_last)); 
-        t3.resize(std::distance(first, new_last)); 
-    }
-}
-
-inline int rearrange_triangles(thrust::device_vector<int>& t1, thrust::device_vector<int>& t2, thrust::device_vector<int>& t3, int valid_num)
-{
-    
-    auto first = thrust::make_zip_iterator(thrust::make_tuple(t1.begin(), t2.begin(), t3.begin()));
-    auto last = thrust::make_zip_iterator(thrust::make_tuple(t1.begin() + valid_num, t2.begin() + valid_num, t3.begin() + valid_num));
-    auto new_last = thrust::remove_if(first, last, triangle_duplicate_nodes());
-    thrust::for_each(first, new_last, sort_triangle_nodes_func());
-
-    thrust::sort(first, new_last);
-    auto new_last_unique = thrust::unique(first, new_last);
-    return std::distance(first, new_last_unique);
-}
-
 template<template<typename> class VectorType>
 inline std::tuple<VectorType<int>, VectorType<int>> get_unique_with_counts(const VectorType<int>& input)
 {
@@ -457,21 +297,6 @@ inline VectorType<int> compute_offsets(const VectorType<int>& i, const int max_v
     thrust::scatter(counts.begin(), counts.end(), unique_ids.begin(), offsets.begin());
     thrust::inclusive_scan(offsets.begin(), offsets.end(), offsets.begin());
     return offsets;
-}
-
-// Map old_values to 0:size(old_values) - 1 and replace all old values which are in src by this map.
-// Values which are not in old_values are mapped to -1.
-template<template<typename> class VectorType>
-inline void map_old_values_consec(VectorType<int>& src,
-                                const VectorType<int>& old_values,
-                                const int old_max_value)
-{
-    VectorType<int> mapping(old_max_value + 1, -1);
-    thrust::scatter(thrust::make_counting_iterator<int>(0), thrust::make_counting_iterator<int>(0) + old_values.size(),
-                    old_values.begin(), mapping.begin());
-
-    map_values_func mapper({thrust::raw_pointer_cast(mapping.data()), mapping.size()});
-    thrust::transform(src.begin(), src.end(), src.begin(), mapper);
 }
 
 template<template<typename> class VectorType>
@@ -546,15 +371,6 @@ inline VectorType<int> desanitize_node_labels(const VectorType<int>& node_labels
                     all_nodes_labels.begin(), desanitizer);
 
     return all_nodes_labels;
-}
-
-template<typename T>
-inline thrust::device_vector<T> concatenate(const thrust::device_vector<T>& a, const thrust::device_vector<T>& b)
-{
-    thrust::device_vector<T> ab(a.size() + b.size());
-    thrust::copy(a.begin(), a.end(), ab.begin());
-    thrust::copy(b.begin(), b.end(), ab.begin() + a.size());
-    return ab;
 }
 
 namespace detail {
@@ -678,20 +494,6 @@ inline void sanitize_input_edges(
     lifted_costs = std::move(new_lc);
 }
 
-template<typename T>
-inline void print_vector(const thrust::device_vector<T>& v, const char* name, const int num = 0)
-{
-    std::cout<<name<<": ";
-    if (num == 0)
-        thrust::copy(v.begin(), v.end(), std::ostream_iterator<T>(std::cout, " "));
-    else
-    {
-        int size = std::distance(v.begin(), v.end());
-        thrust::copy(v.begin(), v.begin() + std::min(size, num), std::ostream_iterator<T>(std::cout, " "));
-    }
-    std::cout<<"\n";
-}
-
 struct pos_part
 {
     RAMA_HOST_DEVICE
@@ -712,31 +514,3 @@ struct tuple_sum
             return {thrust::get<0>(t1) + thrust::get<0>(t2), thrust::get<1>(t1) + thrust::get<1>(t2)};
         }
 };
-
-struct is_positive_edge
-{
-    const float tol;
-    RAMA_HOST_DEVICE bool operator()(const thrust::tuple<int,int,float>& t)
-    {
-        return thrust::get<2>(t) > tol;
-    }
-};
-
-/*
-RAMA_HOST_DEVICE
-int min(const int a, const int b)
-{
-    if(a < b)
-        return a;
-    else
-        return b; 
-}
-RAMA_HOST_DEVICE
-int max(const int a, const int b)
-{
-    if(a > b)
-        return a;
-    else
-        return b; 
-}
-*/
