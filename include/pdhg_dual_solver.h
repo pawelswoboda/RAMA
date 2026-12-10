@@ -310,7 +310,7 @@ struct pdhg_lp {
     void rebuild();
     void compute_reduced_costs(const VectorType<float>& yv);
     double bound_of(const VectorType<float>& yv);
-    double iterate(const int k);
+    bool iterate(const int k, double* best_lb = nullptr);
     void restart();
     double decode(const int passes);
     Graph<VectorType> reduced_cost_graph() const;   // without hidden variables
@@ -1267,12 +1267,23 @@ double pdhg_lp<VectorType>::bound_of(const VectorType<float>& yv)
 }
 
 // One Halpern step z <- w (2 T(z) - z) + (1 - w) z0 of the reflected PDHG operator T, k steps after
-// the last restart. Returns the bound of the y it started from.
+// the last restart. With best_lb, the bound of the y it starts from is computed, and if it is above *best_lb,
+// it replaces *best_lb and y is copied to y_best (returns true).
 template<template<typename> class VectorType>
-double pdhg_lp<VectorType>::iterate(const int k)
+bool pdhg_lp<VectorType>::iterate(const int k, double* best_lb)
 {
     compute_reduced_costs(y);
-    const double lb = bound_of(y);
+    bool improved = false;
+    if (best_lb)
+    {
+        const double lb = bound_of(y);
+        improved = lb > *best_lb;
+        if (improved)
+        {
+            *best_lb = lb;
+            thrust::copy(y.begin(), y.end(), y_best.begin());
+        }
+    }
     const int m = num_edges(), r = num_rows();
     const float w = (float)(k + 1) / (float)(k + 2);
     {   // primal step x_T = proj(x - tau g)
@@ -1315,7 +1326,7 @@ double pdhg_lp<VectorType>::iterate(const int k)
                 x_ptr[e] = fminf(1.0f, fmaxf(0.0f, w * (2.0f * xt_ptr[e] - x_ptr[e]) + (1.0f - w) * x0_ptr[e]));
             });
     }
-    return lb;
+    return improved;
 }
 
 // New Halpern anchor at the current iterate.
@@ -1643,29 +1654,18 @@ double pdhg_dual_solver(Graph<VectorType>& G,
         // Restarted Halpern PDHG, anchored at the current point for the new row set.
         lp.restart();
         const auto t_iter = std::chrono::steady_clock::now();
-        int since_restart = 0, last_snapshot = -1000;
+        int since_restart = 0;
         if (lp.sep_avg)
             lp.ga = VectorType<float>(lp.num_edges(), 0.0f);
         for (int it = 0; it < num_iter; ++it)
         {
-            const double lb = lp.iterate(since_restart);
+            // the bound is checked every 10th iteration (on BSDS the best bound of a round is that of its last
+            // iterate; near convergence the iterates oscillate)
+            if (lp.iterate(since_restart, it % 10 == 0 ? &best_lb : nullptr))
+                ++y_version;
             if (lp.sep_avg)
                 thrust::transform(lp.ga.begin(), lp.ga.end(), lp.g.begin(), lp.ga.begin(), thrust::plus<float>());
             ++since_restart;
-            // the bound belongs to the y before the step; keep a copy of an improving y at most every
-            // 25 iterations (copying y every iteration costs as much as a matrix-vector product)
-            if (lb > best_lb && it - last_snapshot >= 25)
-            {
-                lp.compute_reduced_costs(lp.y);
-                const double lb_now = lp.bound_of(lp.y);
-                if (lb_now > best_lb)
-                {
-                    best_lb = lb_now;
-                    thrust::copy(lp.y.begin(), lp.y.end(), lp.y_best.begin());
-                    ++y_version;
-                    last_snapshot = it;
-                }
-            }
             if (since_restart == restart_period)
             {
                 lp.restart();
