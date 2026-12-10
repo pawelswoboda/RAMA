@@ -1,5 +1,7 @@
 #pragma once
 
+#include <cfloat>
+
 #include "conflicted_cycles.h"
 #include "connected_components.h"
 #include "graph.h"
@@ -298,6 +300,7 @@ struct pdhg_lp {
     int add_factor_rows(const LiftedCutFactors<VectorType>& f, const Graph<VectorType>& base_G,
                         const Graph<VectorType>& lifted_G);
     int add_primal_cycles(const int max_len);
+    int add_primal_triangles(const float margin, const long long max_triangles);
     // Classification of the variables for the primal cycles: by the primal iterate (x < 1/2 joined), or, with
     // sep_avg, by the sign of the reduced costs summed over the dual iterates of the last round (ga > 0 joined,
     // ga < 0 cut, |ga| <= 1e-4 max |ga| neither): the reduced costs of the averaged dual, which is more central
@@ -314,6 +317,7 @@ struct pdhg_lp {
     void restart();
     double decode(const int passes);
     Graph<VectorType> reduced_cost_graph() const;   // without hidden variables
+    Graph<VectorType> value_graph(const VectorType<float>& vals) const;   // visible variables with costs vals
     Graph<VectorType> rounding_cost_graph() const;  // costs from the primal x, without hidden variables
 };
 
@@ -1479,6 +1483,41 @@ double pdhg_lp<VectorType>::decode(const int passes)
 template<template<typename> class VectorType>
 Graph<VectorType> pdhg_lp<VectorType>::reduced_cost_graph() const
 {
+    return value_graph(g);
+}
+
+// Primal triangle separation: a visible pair with x > 1/2 + margin whose endpoints have a common neighbour over
+// two visible pairs with x < 1/2 - margin violates a triangle inequality by more than 2 margin. The search on the
+// reduced costs misses these triangles where the reduced costs are 0 (converged rounds). At most max_triangles
+// (in the order of find_triangles). Returns the number of new triangles.
+template<template<typename> class VectorType>
+int pdhg_lp<VectorType>::add_primal_triangles(const float margin, const long long max_triangles)
+{
+    VectorType<float> vals(num_edges());
+    thrust::transform(x.begin(), x.end(), vals.begin(), [] PDHG_HOST_DEVICE (const float v) { return 0.5f - v; });
+    const Graph<VectorType> xg = value_graph(vals);
+    const int nd = xg.num_directed_edges();
+    const int* t_ptr = xg.get_tails_ptr();
+    const int* h_ptr = xg.get_heads_ptr();
+    const float* c_ptr = xg.get_costs_ptr();
+    VectorType<int> sel(nd);
+    sel.erase(thrust::copy_if(thrust::make_counting_iterator(0), thrust::make_counting_iterator(nd), sel.begin(),
+        [=] PDHG_HOST_DEVICE (const int i) { return c_ptr[i] < -margin && t_ptr[i] < h_ptr[i]; }), sel.end());
+    const Graph<VectorType> joined = xg.filter(margin, FLT_MAX);
+    if (sel.size() == 0 || joined.num_directed_edges() == 0) return 0;
+    VectorType<int> ct(sel.size()), ch(sel.size());
+    VectorType<float> cc(sel.size());
+    thrust::gather(sel.begin(), sel.end(), xg.get_tails().begin(), ct.begin());
+    thrust::gather(sel.begin(), sel.end(), xg.get_heads().begin(), ch.begin());
+    thrust::gather(sel.begin(), sel.end(), xg.get_costs().begin(), cc.begin());
+    const VectorType<int> offsets = joined.compute_node_offsets();
+    auto [v1, v2, v3, strength] = find_triangles<VectorType>(ct, ch, offsets, joined.get_heads(), joined.get_costs(), cc, max_triangles);
+    return add_triangles(v1, v2, v3);
+}
+
+template<template<typename> class VectorType>
+Graph<VectorType> pdhg_lp<VectorType>::value_graph(const VectorType<float>& g) const
+{
     const int m = num_edges();
     VectorType<int> tails(m), heads(m);
     VectorType<float> costs(m);
@@ -1622,6 +1661,12 @@ double pdhg_dual_solver(Graph<VectorType>& G,
                 new_rows += lp.add_factor_rows(rings, red_G, red_G);
             }
         }
+        // triangles violated by the current primal iterate; like the averaged dual for the primal cycles only
+        // without band stars (with them the extra rows take the budget of the bands)
+        int new_primal_triangles = 0;
+        if (lp.sep_avg && outer > 0)
+            new_primal_triangles = lp.add_primal_triangles(0.25f, 2000000);
+        new_rows += 3 * new_primal_triangles;
         // cycles closed by cut variables inside components of joined variables of the current x (in
         // the first round only if nothing else was found: the initial x cuts all repulsive edges)
         int new_primal = 0;
@@ -1635,7 +1680,7 @@ double pdhg_dual_solver(Graph<VectorType>& G,
             new_band = lp.add_band_stars(band, outer);
         new_rows += 2 * new_band;
         if (verbose)
-            std::cout << "pdhg outer " << outer << ": " << new_triangles << " new triangles, " << new_primal << " primal cycle triangles, " << new_band << " band star triangles, " << new_rows
+            std::cout << "pdhg outer " << outer << ": " << new_triangles << " new triangles, " << new_primal << " primal cycle triangles, " << new_primal_triangles << " primal triangles, " << new_band << " band star triangles, " << new_rows
                       << " new rows, " << lp.num_rows() << " rows, " << lp.num_edges() << " variables\n";
         if (new_rows == 0)
         {
