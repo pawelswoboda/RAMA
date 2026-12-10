@@ -19,9 +19,6 @@ struct multicut_solver_options {
     // while the distinct count stays small. 32M triangles is ~0.5 GB of output
     // plus sort scratch, and far more than any graph yields after dedup.
     long long max_raw_triangles = 32 * 1000 * 1000;
-    // Ring factors (lifted connectivity, see lifted_ring_factors.h) for BFS layers up to this
-    // depth in the base graph (0 = off). Only used together with lifted cut constraints.
-    int ring_radius = 0;
     // PDHG primal weight pdhg_omega * mean |cost|, restarts every pdhg_restart_period iterations.
     float pdhg_omega = 0.03f;
     int pdhg_restart_period = 250;
@@ -270,10 +267,6 @@ struct multicut_solver_options {
             ->group("Solver");
 
         // --- Advanced ---
-        app.add_option("--ring-radius", ring_radius,
-            "Lifted ring factors on BFS layers up to this depth (0 = off)")
-            ->check(CLI::NonNegativeNumber)
-            ->group("Dual solver");
         app.add_option("--pdhg-omega", pdhg_omega,
             "PDHG primal weight relative to the mean |cost|")
             ->check(CLI::PositiveNumber)
@@ -351,7 +344,6 @@ struct multicut_solver_options {
             ", mean_multiplier_mm: " + std::to_string(mean_multiplier_mm) +
             ", matching_thresh_crossover_ratio: " + std::to_string(matching_thresh_crossover_ratio) +
             ", max_raw_triangles: " + std::to_string(max_raw_triangles) +
-            ", ring_radius: " + std::to_string(ring_radius) +
             ", pdhg_omega: " + std::to_string(pdhg_omega) +
             ", pdhg_restart_period: " + std::to_string(pdhg_restart_period) +
             ", pdhg_decode: " + std::to_string(pdhg_decode) +

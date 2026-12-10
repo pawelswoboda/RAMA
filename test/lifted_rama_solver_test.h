@@ -551,9 +551,9 @@ inline double brute_force_lifted_optimum(const RandomGraph& g)
 }
 
 template<template<typename> class VectorType>
-void test_lifted_ring_factors()
+void test_lifted_separators()
 {
-    // Ring factors must keep the bound valid: lb <= optimum <= obj.
+    // Lifted separator inequalities must keep the bound valid (lb <= optimum) and not loosen it.
     for (unsigned seed = 0; seed < 8; ++seed)
     {
         RandomGraph g = generate_random_graph(8, 0.35, 0.5, seed);
@@ -573,26 +573,33 @@ void test_lifted_ring_factors()
             continue;
         const double opt = brute_force_lifted_optimum(h);
 
-        Graph<VectorType> base_G(h.num_nodes, h.tails.begin(), h.tails.end(),
-                                 h.heads.begin(), h.heads.end(), h.costs.begin(), h.costs.end());
-        Graph<VectorType> lifted_G(h.num_nodes, h.lifted_tails.begin(), h.lifted_tails.end(),
-                                   h.lifted_heads.begin(), h.lifted_heads.end(),
-                                   h.lifted_costs.begin(), h.lifted_costs.end());
-        multicut_solver_options opts("PD");
-        opts.verbose = false;
-        opts.ring_radius = 3;
-        auto [node_mapping, lb, timeline] = rama_solver<VectorType>(base_G, lifted_G, opts);
-        const double obj = lifted_objective<VectorType>(node_mapping, h);
-        test(lb <= opt + 1e-3, "ring factors: lower bound must not exceed the optimum");
-        test(obj >= opt - 1e-3, "ring factors: objective below the optimum");
+        double lb_plain = 0.0;
+        for (const int separators : {0, 1, 2, 3})
+        {
+            Graph<VectorType> base_G(h.num_nodes, h.tails.begin(), h.tails.end(),
+                                     h.heads.begin(), h.heads.end(), h.costs.begin(), h.costs.end());
+            Graph<VectorType> lifted_G(h.num_nodes, h.lifted_tails.begin(), h.lifted_tails.end(),
+                                       h.lifted_heads.begin(), h.lifted_heads.end(),
+                                       h.lifted_costs.begin(), h.lifted_costs.end());
+            multicut_solver_options opts("D");
+            opts.verbose = false;
+            opts.pdhg_separators = separators;
+            opts.pdhg_separator_radius = 3;
+            auto [node_mapping, lb, timeline] = rama_solver<VectorType>(base_G, lifted_G, opts);
+            test(lb <= opt + 1e-3, "separators: lower bound must not exceed the optimum");
+            if (separators == 0)
+                lb_plain = lb;
+            else
+                test(lb >= lb_plain - 1e-2 * (1.0 + std::abs(lb_plain)), "separators: bound looser than without them");
+        }
     }
 }
 
 template<template<typename> class VectorType>
 void test_pdhg_dual()
 {
-    // The PDHG lower bound must be valid (lb <= optimum <= obj), with and without ring factors and
-    // with decoded rounding costs, and must not be worse than the trivial bound (sum of negative costs).
+    // The PDHG lower bound must be valid (lb <= optimum <= obj), with and without
+    // decoded rounding costs, and must not be worse than the trivial bound (sum of negative costs).
     for (unsigned seed = 0; seed < 8; ++seed)
     {
         RandomGraph g = generate_random_graph(8, 0.35, 0.5, seed);
@@ -615,7 +622,6 @@ void test_pdhg_dual()
         for (const float c : h.costs) trivial += std::min(c, 0.0f);
         for (const float c : h.lifted_costs) trivial += std::min(c, 0.0f);
 
-        for (const int ring_radius : {0, 3})
         for (const int decode : {0, 2})
         {
             Graph<VectorType> base_G(h.num_nodes, h.tails.begin(), h.tails.end(),
@@ -625,7 +631,6 @@ void test_pdhg_dual()
                                        h.lifted_costs.begin(), h.lifted_costs.end());
             multicut_solver_options opts("PD");
             opts.verbose = false;
-            opts.ring_radius = ring_radius;
             opts.pdhg_decode = decode;
             auto [node_mapping, lb, timeline] = rama_solver<VectorType>(base_G, lifted_G, opts);
             const double obj = lifted_objective<VectorType>(node_mapping, h);
@@ -779,8 +784,8 @@ void run_all_lifted_rama_solver_tests()
     test_lifted_local_search<VectorType>();
     std::cout << "test_lifted_local_search passed\n";
 
-    test_lifted_ring_factors<VectorType>();
-    std::cout << "test_lifted_ring_factors passed\n";
+    test_lifted_separators<VectorType>();
+    std::cout << "test_lifted_separators passed\n";
 
     test_pdhg_dual<VectorType>();
     std::cout << "test_pdhg_dual passed\n";

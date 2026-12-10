@@ -1574,7 +1574,6 @@ double pdhg_dual_solver(Graph<VectorType>& G,
                         const int num_outer_itr = 1, const float tol_ratio = 1e-4,
                         const bool verbose = true,
                         const long long max_raw_triangles = 0,
-                        const int ring_radius = 0,
                         const float omega_scale = 0.03f,
                         const int restart_period = 250,
                         const int decode_passes = 0,
@@ -1604,10 +1603,6 @@ double pdhg_dual_solver(Graph<VectorType>& G,
         return best_lb;
     }
 
-    HopPairs<VectorType> hop;
-    VectorType<long long> added_rings;
-    if (use_cut_factors && ring_radius > 0 && base_G.num_directed_edges() > 0)
-        hop = compute_hop_pairs(base_G, ring_radius);
     const bool separators = band.separators > 0 && lifted_G.num_directed_edges() > 0 && base_G.num_directed_edges() > 0;
     HopPairs<VectorType> separator_hop;
     if (separators && (band.separators & 1))
@@ -1663,12 +1658,6 @@ double pdhg_dual_solver(Graph<VectorType>& G,
                     new_rows += added;
                     if (added > 0 || tau == 0.0f) break;
                 }
-            }
-            if (hop.keys.size() > 0)
-            {
-                const float tol = tol_ratio * std::max(-red_G.min(), red_G.max());
-                auto rings = find_ring_cut_factors<VectorType>(red_G, hop, ring_radius, added_rings, tol, verbose);
-                new_rows += lp.add_factor_rows(rings, red_G, red_G);
             }
         }
         // triangles violated by the current primal iterate; like the averaged dual for the primal cycles only
@@ -1780,9 +1769,9 @@ double pdhg_dual_solver(Graph<VectorType>& G,
 extern template
 double pdhg_dual_solver<thrust::host_vector>(
     Graph<thrust::host_vector>&, const Graph<thrust::host_vector>&, const Graph<thrust::host_vector>&,
-    bool, int, int, int, float, bool, long long, int, float, int, int, int, Graph<thrust::host_vector>*, const pdhg_band_options&);
+    bool, int, int, int, float, bool, long long, float, int, int, int, Graph<thrust::host_vector>*, const pdhg_band_options&);
 
 extern template
 double pdhg_dual_solver<thrust::device_vector>(
     Graph<thrust::device_vector>&, const Graph<thrust::device_vector>&, const Graph<thrust::device_vector>&,
-    bool, int, int, int, float, bool, long long, int, float, int, int, int, Graph<thrust::device_vector>*, const pdhg_band_options&);
+    bool, int, int, int, float, bool, long long, float, int, int, int, Graph<thrust::device_vector>*, const pdhg_band_options&);
