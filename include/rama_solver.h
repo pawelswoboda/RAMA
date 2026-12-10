@@ -197,7 +197,7 @@ VectorType<int> contraction_loop(Graph<VectorType>& base_G, Graph<VectorType>& l
                                          opts.max_cycle_length_primal, opts.num_dual_itr_primal, 1, 1e-4,
                                          opts.verbose, opts.max_raw_triangles,
                                          opts.ring_radius, opts.pdhg_omega,
-                                         opts.pdhg_restart_period, opts.k4_factors, opts.pdhg_decode,
+                                         opts.pdhg_restart_period, opts.pdhg_decode,
                                          opts.pdhg_primal_cycles);
             if (guided)
                 std::tie(guide_base, guide_lifted) = extract_costs_from_union(union_G, base_G);
@@ -595,7 +595,7 @@ rama_solver(Graph<VectorType>& base_G, Graph<VectorType>& lifted_G,
     double final_lb = pdhg_dual_solver<VectorType>(union_G, base_G, lifted_G,
         use_cut_factors, opts.max_cycle_length_lb, opts.num_dual_itr_lb,
         opts.num_outer_itr_dual, 1e-4, opts.verbose, opts.max_raw_triangles, opts.ring_radius, opts.pdhg_omega,
-        opts.pdhg_restart_period, opts.k4_factors, opts.only_compute_lb ? 0 : opts.pdhg_decode,
+        opts.pdhg_restart_period, opts.only_compute_lb ? 0 : opts.pdhg_decode,
         opts.pdhg_primal_cycles, nullptr, rama_solver_detail::band_options(opts));
     std::tie(base_G, lifted_G) = extract_costs_from_union(union_G, base_G);
     // reparametrized costs of the initial dual: the guide of the original-cost proposal of fusion
@@ -749,7 +749,7 @@ rama_solver(Graph<VectorType>& base_G, Graph<VectorType>& lifted_G,
             final_lb = std::max(final_lb, pdhg_dual_solver<VectorType>(xu, input_base_G, input_lifted_G, use_cut_factors,
                 opts.max_cycle_length_lb, opts.fusion_lp_iter, opts.fusion_lp_rounds, 1e-4, opts.verbose,
                 opts.max_raw_triangles, opts.ring_radius,
-                opts.pdhg_omega, opts.pdhg_restart_period, opts.k4_factors, 0, opts.fusion_primal_cycles,
+                opts.pdhg_omega, opts.pdhg_restart_period, 0, opts.fusion_primal_cycles,
                 &rounding_G, rama_solver_detail::band_options(opts)));
             // the rounding of the LP solution
             if (rounding_G.num_directed_edges() > 0)

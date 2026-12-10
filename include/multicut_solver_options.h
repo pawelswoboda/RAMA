@@ -22,10 +22,6 @@ struct multicut_solver_options {
     // Ring factors (lifted connectivity, see lifted_ring_factors.h) for BFS layers up to this
     // depth in the base graph (0 = off). Only used together with lifted cut constraints.
     int ring_radius = 0;
-    // K4 cutting planes (hub facets of the clique partitioning polytope of 4-cliques, e.g. odd 3-wheels)
-    // in the lower bound computation, on 4-cliques formed by two triangles sharing an edge, at most this
-    // many triangles per edge (0 = off).
-    int k4_factors = 0;
     // PDHG primal weight pdhg_omega * mean |cost|, restarts every pdhg_restart_period iterations.
     float pdhg_omega = 0.03f;
     int pdhg_restart_period = 250;
@@ -254,11 +250,6 @@ struct multicut_solver_options {
             "Lifted ring factors on BFS layers up to this depth (0 = off)")
             ->check(CLI::NonNegativeNumber)
             ->group("Dual solver");
-        app.add_option("--k4-factors", k4_factors,
-            "K4 cutting planes (partitions of 4-cliques) in the lower bound computation, built from up to "
-            "this many triangles per edge (0 = off)")
-            ->check(CLI::NonNegativeNumber)
-            ->group("Dual solver");
         app.add_option("--pdhg-omega", pdhg_omega,
             "PDHG primal weight relative to the mean |cost|")
             ->check(CLI::PositiveNumber)
@@ -329,7 +320,6 @@ struct multicut_solver_options {
             ", matching_thresh_crossover_ratio: " + std::to_string(matching_thresh_crossover_ratio) +
             ", max_raw_triangles: " + std::to_string(max_raw_triangles) +
             ", ring_radius: " + std::to_string(ring_radius) +
-            ", k4_factors: " + std::to_string(k4_factors) +
             ", pdhg_omega: " + std::to_string(pdhg_omega) +
             ", pdhg_restart_period: " + std::to_string(pdhg_restart_period) +
             ", pdhg_decode: " + std::to_string(pdhg_decode) +

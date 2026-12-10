@@ -102,7 +102,6 @@ PYBIND11_MODULE(rama_py, m) {
         .def_readwrite("local_search_cycles", &multicut_solver_options::local_search_cycles)
         .def_readwrite("local_search_rounds", &multicut_solver_options::local_search_rounds)
         .def_readwrite("local_search_multilevel", &multicut_solver_options::local_search_multilevel)
-        .def_readwrite("k4_factors", &multicut_solver_options::k4_factors)
         .def_readwrite("pdhg_omega", &multicut_solver_options::pdhg_omega)
         .def_readwrite("pdhg_restart_period", &multicut_solver_options::pdhg_restart_period)
         .def_readwrite("pdhg_decode", &multicut_solver_options::pdhg_decode)

@@ -553,7 +553,7 @@ inline double brute_force_lifted_optimum(const RandomGraph& g)
 template<template<typename> class VectorType>
 void test_lifted_ring_factors()
 {
-    // Ring factors and K4 cutting planes must keep the bound valid: lb <= optimum <= obj.
+    // Ring factors must keep the bound valid: lb <= optimum <= obj.
     for (unsigned seed = 0; seed < 8; ++seed)
     {
         RandomGraph g = generate_random_graph(8, 0.35, 0.5, seed);
@@ -573,22 +573,18 @@ void test_lifted_ring_factors()
             continue;
         const double opt = brute_force_lifted_optimum(h);
 
-        for (const int k4_factors : {0, 8})
-        {
-            Graph<VectorType> base_G(h.num_nodes, h.tails.begin(), h.tails.end(),
-                                     h.heads.begin(), h.heads.end(), h.costs.begin(), h.costs.end());
-            Graph<VectorType> lifted_G(h.num_nodes, h.lifted_tails.begin(), h.lifted_tails.end(),
-                                       h.lifted_heads.begin(), h.lifted_heads.end(),
-                                       h.lifted_costs.begin(), h.lifted_costs.end());
-            multicut_solver_options opts("PD");
-            opts.verbose = false;
-            opts.ring_radius = 3;
-            opts.k4_factors = k4_factors;
-            auto [node_mapping, lb, timeline] = rama_solver<VectorType>(base_G, lifted_G, opts);
-            const double obj = lifted_objective<VectorType>(node_mapping, h);
-            test(lb <= opt + 1e-3, "ring factors: lower bound must not exceed the optimum");
-            test(obj >= opt - 1e-3, "ring factors: objective below the optimum");
-        }
+        Graph<VectorType> base_G(h.num_nodes, h.tails.begin(), h.tails.end(),
+                                 h.heads.begin(), h.heads.end(), h.costs.begin(), h.costs.end());
+        Graph<VectorType> lifted_G(h.num_nodes, h.lifted_tails.begin(), h.lifted_tails.end(),
+                                   h.lifted_heads.begin(), h.lifted_heads.end(),
+                                   h.lifted_costs.begin(), h.lifted_costs.end());
+        multicut_solver_options opts("PD");
+        opts.verbose = false;
+        opts.ring_radius = 3;
+        auto [node_mapping, lb, timeline] = rama_solver<VectorType>(base_G, lifted_G, opts);
+        const double obj = lifted_objective<VectorType>(node_mapping, h);
+        test(lb <= opt + 1e-3, "ring factors: lower bound must not exceed the optimum");
+        test(obj >= opt - 1e-3, "ring factors: objective below the optimum");
     }
 }
 

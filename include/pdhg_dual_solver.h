@@ -49,8 +49,7 @@
 //     min c.x   s.t.   A x <= b,   0 <= x <= 1        (x_e = 1: edge e is cut)
 // over the edges of the union graph. Rows: the three cycle inequalities of every triangle found by
 // the conflicted cycle search (longer cycles come triangulated; chords are extra zero-cost
-// variables), for lifted multicut lifted cut / ring inequalities sum_{p in B} x_p - x_l <= |B|-1, and
-// optionally facets of the clique partitioning polytope of 4-cliques (cutting planes, add_k4_rows).
+// variables) and for lifted multicut lifted cut / ring inequalities sum_{p in B} x_p - x_l <= |B|-1.
 // Every y >= 0 gives the lower bound  sum_e min(0, (c + A^T y)_e) - b.y,  so the bound is valid at
 // every iterate. The reduced costs c + A^T y play the role of reparametrized costs: rows are
 // separated on them and they are returned in G for the primal heuristics.
@@ -277,8 +276,6 @@ struct pdhg_lp {
     VectorType<float> tau, sigma;
     // Triangles already present (sorted, for deduplication).
     VectorType<int> tri_a, tri_b, tri_c;
-    // 4-cliques with K4 rows already present (sorted node quadruples).
-    VectorType<int> k4_a, k4_b, k4_c, k4_d;
     // Factors for decode(): first of the 3 rows of every triangle, row ranges of cut / ring factors.
     VectorType<int> tri_row0, cf_row_begin, cf_row_end;
     // Band star triangles with two rows (the potential inequalities of the shortest path LP from the root u):
@@ -300,7 +297,6 @@ struct pdhg_lp {
     int add_star_triangles(VectorType<int>& u, VectorType<int>& w, VectorType<int>& w2);
     int add_factor_rows(const LiftedCutFactors<VectorType>& f, const Graph<VectorType>& base_G,
                         const Graph<VectorType>& lifted_G);
-    int add_k4_rows(const int max_per_edge, const float min_violation);
     int add_primal_cycles(const int max_len);
     int add_band_stars(const pdhg_band_options& band, const int round);
     int prune_hidden_triangles();
@@ -623,180 +619,6 @@ int pdhg_lp<VectorType>::add_factor_rows(const LiftedCutFactors<VectorType>& f,
         cf_row_end.resize(old_f + nf);
     }
     return nk;
-}
-
-// Facets of the clique partitioning polytope CP(K4) beyond triangles: for a 4-clique with hub h,
-// sum of the 3 rim pairs - sum of the 3 spokes <= 1 (h joined with two rim nodes joins them).
-// Candidates are 4-cliques of two triangles with rows that share an edge (at most max_per_edge
-// triangles per edge); rows are added for the hubs whose inequality the current x violates by more
-// than min_violation (cutting planes). Returns the number of new rows.
-template<template<typename> class VectorType>
-int pdhg_lp<VectorType>::add_k4_rows(const int max_per_edge, const float min_violation)
-{
-    const int nt = tri_a.size();
-    if (nt < 2 || max_per_edge < 2) return 0;
-    const int* ta = thrust::raw_pointer_cast(tri_a.data());
-    const int* tb = thrust::raw_pointer_cast(tri_b.data());
-    const int* tc = thrust::raw_pointer_cast(tri_c.data());
-    // (edge, third node) records of all triangles, grouped by edge
-    VectorType<long long> pkey(3 * nt);
-    VectorType<int> third(3 * nt);
-    {
-        long long* k_ptr = thrust::raw_pointer_cast(pkey.data());
-        int* o_ptr = thrust::raw_pointer_cast(third.data());
-        thrust::for_each(thrust::make_counting_iterator(0), thrust::make_counting_iterator(nt),
-            [ta, tb, tc, k_ptr, o_ptr] PDHG_HOST_DEVICE (const int t) {
-                k_ptr[3 * t] = pdhg_detail::edge_key(ta[t], tb[t]);     o_ptr[3 * t] = tc[t];
-                k_ptr[3 * t + 1] = pdhg_detail::edge_key(ta[t], tc[t]); o_ptr[3 * t + 1] = tb[t];
-                k_ptr[3 * t + 2] = pdhg_detail::edge_key(tb[t], tc[t]); o_ptr[3 * t + 2] = ta[t];
-            });
-    }
-    thrust::sort_by_key(pkey.begin(), pkey.end(), third.begin());
-    VectorType<long long> gkey(3 * nt);
-    VectorType<int> gsize(3 * nt);
-    auto rend = thrust::reduce_by_key(pkey.begin(), pkey.end(), thrust::make_constant_iterator(1), gkey.begin(), gsize.begin());
-    const int ng = std::distance(gkey.begin(), rend.first);
-    VectorType<int> gstart(ng), npairs(ng), poff(ng);
-    thrust::exclusive_scan(gsize.begin(), gsize.begin() + ng, gstart.begin());
-    thrust::transform(gsize.begin(), gsize.begin() + ng, npairs.begin(),
-        [max_per_edge] PDHG_HOST_DEVICE (const int gs) { const int mm = gs < max_per_edge ? gs : max_per_edge; return mm * (mm - 1) / 2; });
-    thrust::exclusive_scan(npairs.begin(), npairs.end(), poff.begin());
-    const int total = ng > 0 ? (int)poff[ng - 1] + (int)npairs[ng - 1] : 0;
-    if (total == 0) return 0;
-    // candidate quadruples (sorted), invalid if the closing pair is no variable
-    VectorType<int> qa(total), qb(total), qc(total), qd(total);
-    {
-        const long long* gk = thrust::raw_pointer_cast(gkey.data());
-        const int* gs = thrust::raw_pointer_cast(gstart.data());
-        const int* gz = thrust::raw_pointer_cast(gsize.data());
-        const int* po = thrust::raw_pointer_cast(poff.data());
-        const int* th = thrust::raw_pointer_cast(third.data());
-        const long long* ek = thrust::raw_pointer_cast(ekey.data());
-        const int ne = ekey.size();
-        int* qa_ptr = thrust::raw_pointer_cast(qa.data());
-        int* qb_ptr = thrust::raw_pointer_cast(qb.data());
-        int* qc_ptr = thrust::raw_pointer_cast(qc.data());
-        int* qd_ptr = thrust::raw_pointer_cast(qd.data());
-        thrust::for_each(thrust::make_counting_iterator(0), thrust::make_counting_iterator(ng),
-            [=] PDHG_HOST_DEVICE (const int grp) {
-                const int a = pdhg_detail::key_first(gk[grp]), b2 = pdhg_detail::key_second(gk[grp]);
-                const int mm = gz[grp] < max_per_edge ? gz[grp] : max_per_edge;
-                int out = po[grp];
-                for (int p = 0; p < mm; ++p)
-                    for (int q = p + 1; q < mm; ++q, ++out) {
-                        const int c2 = th[gs[grp] + p], d2 = th[gs[grp] + q];
-                        const long long key = pdhg_detail::edge_key(c2, d2);
-                        int lo = 0, hi = ne;
-                        while (lo < hi) { const int mid = (lo + hi) / 2; if (ek[mid] < key) lo = mid + 1; else hi = mid; }
-                        if (!(lo < ne && ek[lo] == key)) { qa_ptr[out] = -1; continue; }
-                        int v[4] = {a, b2, c2, d2};
-                        for (int i1 = 1; i1 < 4; ++i1)
-                            for (int i2 = i1; i2 > 0 && v[i2 - 1] > v[i2]; --i2) { const int tmp = v[i2]; v[i2] = v[i2 - 1]; v[i2 - 1] = tmp; }
-                        qa_ptr[out] = v[0]; qb_ptr[out] = v[1]; qc_ptr[out] = v[2]; qd_ptr[out] = v[3];
-                    }
-            });
-    }
-    auto qfirst = thrust::make_zip_iterator(thrust::make_tuple(qa.begin(), qb.begin(), qc.begin(), qd.begin()));
-    auto qlast = thrust::remove_if(qfirst, qfirst + total,
-        [] PDHG_HOST_DEVICE (const thrust::tuple<int,int,int,int>& q) { return thrust::get<0>(q) < 0; });
-    thrust::sort(qfirst, qlast);
-    qlast = thrust::unique(qfirst, qlast);
-    int nc = std::distance(qfirst, qlast);
-    {   // drop 4-cliques that already have K4 rows
-        VectorType<int> da(nc), db(nc), dc(nc), dd(nc);
-        auto dfirst = thrust::make_zip_iterator(thrust::make_tuple(da.begin(), db.begin(), dc.begin(), dd.begin()));
-        auto efirst = thrust::make_zip_iterator(thrust::make_tuple(k4_a.begin(), k4_b.begin(), k4_c.begin(), k4_d.begin()));
-        auto dlast = thrust::set_difference(qfirst, qfirst + nc, efirst, efirst + k4_a.size(), dfirst);
-        nc = std::distance(dfirst, dlast);
-        thrust::swap(qa, da); thrust::swap(qb, db); thrust::swap(qc, dc); thrust::swap(qd, dd);
-    }
-    if (nc == 0) return 0;
-    // violation of the 4 hub inequalities at the current x; bit h of mask: hub h violated
-    VectorType<int> mask(nc);
-    {
-        const int* qa_ptr = thrust::raw_pointer_cast(qa.data());
-        const int* qb_ptr = thrust::raw_pointer_cast(qb.data());
-        const int* qc_ptr = thrust::raw_pointer_cast(qc.data());
-        const int* qd_ptr = thrust::raw_pointer_cast(qd.data());
-        const long long* ek = thrust::raw_pointer_cast(ekey.data());
-        const float* x_ptr = thrust::raw_pointer_cast(x.data());
-        const int ne = ekey.size();
-        const float mv = min_violation;
-        int* m_ptr = thrust::raw_pointer_cast(mask.data());
-        thrust::for_each(thrust::make_counting_iterator(0), thrust::make_counting_iterator(nc),
-            [=] PDHG_HOST_DEVICE (const int q) {
-                const int v[4] = {qa_ptr[q], qb_ptr[q], qc_ptr[q], qd_ptr[q]};
-                float xp[4][4];
-                for (int i1 = 0; i1 < 4; ++i1)
-                    for (int i2 = i1 + 1; i2 < 4; ++i2) {
-                        const long long key = pdhg_detail::edge_key(v[i1], v[i2]);
-                        int lo = 0, hi = ne;
-                        while (lo < hi) { const int mid = (lo + hi) / 2; if (ek[mid] < key) lo = mid + 1; else hi = mid; }
-                        xp[i1][i2] = xp[i2][i1] = x_ptr[lo];
-                    }
-                int msk = 0;
-                for (int h = 0; h < 4; ++h) {
-                    float rim = 0.0f, spokes = 0.0f;
-                    for (int i1 = 0; i1 < 4; ++i1) {
-                        if (i1 == h) continue;
-                        spokes += xp[h][i1];
-                        for (int i2 = i1 + 1; i2 < 4; ++i2)
-                            if (i2 != h) rim += xp[i1][i2];
-                    }
-                    if (rim - spokes - 1.0f > mv) msk |= 1 << h;
-                }
-                m_ptr[q] = msk;
-            });
-    }
-    // keep the cliques with a violated hub, remember them, and write one row per violated hub
-    VectorType<int> nrows(nc), roff(nc);
-    thrust::transform(mask.begin(), mask.end(), nrows.begin(),
-        [] PDHG_HOST_DEVICE (const int msk) { return (msk & 1) + (msk >> 1 & 1) + (msk >> 2 & 1) + (msk >> 3 & 1); });
-    thrust::exclusive_scan(nrows.begin(), nrows.end(), roff.begin());
-    const int nr = (int)roff[nc - 1] + (int)nrows[nc - 1];
-    if (nr == 0) return 0;
-    {
-        VectorType<int> ka(nc), kb(nc), kc(nc), kd(nc);
-        auto src = thrust::make_zip_iterator(thrust::make_tuple(qa.begin(), qb.begin(), qc.begin(), qd.begin()));
-        auto dst = thrust::make_zip_iterator(thrust::make_tuple(ka.begin(), kb.begin(), kc.begin(), kd.begin()));
-        auto dend = thrust::copy_if(src, src + nc, mask.begin(), dst, [] PDHG_HOST_DEVICE (const int msk) { return msk != 0; });
-        const int nk = std::distance(dst, dend);
-        const int old = k4_a.size();
-        VectorType<int> ma(old + nk), mb(old + nk), mc(old + nk), md(old + nk);
-        auto efirst = thrust::make_zip_iterator(thrust::make_tuple(k4_a.begin(), k4_b.begin(), k4_c.begin(), k4_d.begin()));
-        auto mfirst = thrust::make_zip_iterator(thrust::make_tuple(ma.begin(), mb.begin(), mc.begin(), md.begin()));
-        thrust::merge(efirst, efirst + old, dst, dst + nk, mfirst);
-        thrust::swap(k4_a, ma); thrust::swap(k4_b, mb); thrust::swap(k4_c, mc); thrust::swap(k4_d, md);
-    }
-    VectorType<long long> keys(6 * nr);
-    VectorType<float> coefs(6 * nr);
-    {
-        const int* qa_ptr = thrust::raw_pointer_cast(qa.data());
-        const int* qb_ptr = thrust::raw_pointer_cast(qb.data());
-        const int* qc_ptr = thrust::raw_pointer_cast(qc.data());
-        const int* qd_ptr = thrust::raw_pointer_cast(qd.data());
-        const int* m_ptr = thrust::raw_pointer_cast(mask.data());
-        const int* ro = thrust::raw_pointer_cast(roff.data());
-        long long* k_ptr = thrust::raw_pointer_cast(keys.data());
-        float* f_ptr = thrust::raw_pointer_cast(coefs.data());
-        thrust::for_each(thrust::make_counting_iterator(0), thrust::make_counting_iterator(nc),
-            [=] PDHG_HOST_DEVICE (const int q) {
-                const int v[4] = {qa_ptr[q], qb_ptr[q], qc_ptr[q], qd_ptr[q]};
-                int row = ro[q];
-                for (int h = 0; h < 4; ++h) {
-                    if (!(m_ptr[q] >> h & 1)) continue;
-                    int o = 6 * row;
-                    for (int i1 = 0; i1 < 4; ++i1)
-                        for (int i2 = i1 + 1; i2 < 4; ++i2, ++o) {
-                            k_ptr[o] = pdhg_detail::edge_key(v[i1], v[i2]);
-                            f_ptr[o] = (i1 == h || i2 == h) ? -1.0f : 1.0f;
-                        }
-                    ++row;
-                }
-            });
-    }
-    add_rows(keys, coefs, VectorType<int>(nr, 6), VectorType<float>(nr, 1.0f));
-    return nr;
 }
 
 // Primal cycle separation. Rounding x at 1/2 gives the joined variables; a variable with x >= 1/2
@@ -1482,7 +1304,7 @@ void pdhg_lp<VectorType>::restart()
 }
 
 // Rounding costs from the dual point y_best (g must hold c + A^T y_best). With y, the costs split
-// into c = g + sum_f theta_f (+ the rows not in factors, i.e. K4 rows, which stay in g), where
+// into c = g + sum_f theta_f (+ the rows not in factors, i.e. band star rows, which stay in g), where
 // theta_f = -A_f^T y_f is the part of factor f (a triangle with its 3 rows, or a cut / ring factor
 // with one row per lifted edge); min over the labelings of f of theta_f >= -b_f.y_f. This is the
 // overparametrized (factor) form of the dual that message passing works in. The primal heuristics
@@ -1597,7 +1419,7 @@ double pdhg_lp<VectorType>::decode(const int passes)
         thrust::for_each(thrust::make_counting_iterator(0), thrust::make_counting_iterator(nu),
             [=] PDHG_HOST_DEVICE (const int u) { g_ptr[ue[u]] += us[u]; });
     }
-    // bound: edges + factor minima - b.y of the rows outside the factors (K4 rows)
+    // bound: edges + factor minima - b.y of the rows outside the factors (band star rows)
     const double edge_part = thrust::transform_reduce(g.begin(), g.end(),
         [] PDHG_HOST_DEVICE (const float v) -> double { return v < 0.0f ? (double)v : 0.0; }, 0.0, thrust::plus<double>());
     const double factor_part = thrust::transform_reduce(thrust::make_counting_iterator(0), thrust::make_counting_iterator(nf),
@@ -1676,7 +1498,6 @@ double pdhg_dual_solver(Graph<VectorType>& G,
                         const int ring_radius = 0,
                         const float omega_scale = 0.03f,
                         const int restart_period = 250,
-                        const int k4_per_edge = 0,
                         const int decode_passes = 0,
                         const int primal_cycle_len = 0,
                         Graph<VectorType>* rounding_G = nullptr,
@@ -1765,11 +1586,6 @@ double pdhg_dual_solver(Graph<VectorType>& G,
                 new_rows += lp.add_factor_rows(rings, red_G, red_G);
             }
         }
-        // K4 facets violated by the current primal iterate (cutting planes)
-        int new_k4 = 0;
-        if (k4_per_edge > 0 && outer > 0)
-            new_k4 = lp.add_k4_rows(k4_per_edge, 1e-3f);
-        new_rows += new_k4;
         // cycles closed by cut variables inside components of joined variables of the current x (in
         // the first round only if nothing else was found: the initial x cuts all repulsive edges)
         int new_primal = 0;
@@ -1783,7 +1599,7 @@ double pdhg_dual_solver(Graph<VectorType>& G,
             new_band = lp.add_band_stars(band, outer);
         new_rows += 2 * new_band;
         if (verbose)
-            std::cout << "pdhg outer " << outer << ": " << new_triangles << " new triangles, " << new_primal << " primal cycle triangles, " << new_band << " band star triangles, " << new_k4 << " K4 rows, " << new_rows
+            std::cout << "pdhg outer " << outer << ": " << new_triangles << " new triangles, " << new_primal << " primal cycle triangles, " << new_band << " band star triangles, " << new_rows
                       << " new rows, " << lp.num_rows() << " rows, " << lp.num_edges() << " variables\n";
         if (new_rows == 0)
         {
@@ -1864,9 +1680,9 @@ double pdhg_dual_solver(Graph<VectorType>& G,
 extern template
 double pdhg_dual_solver<thrust::host_vector>(
     Graph<thrust::host_vector>&, const Graph<thrust::host_vector>&, const Graph<thrust::host_vector>&,
-    bool, int, int, int, float, bool, long long, int, float, int, int, int, int, Graph<thrust::host_vector>*, const pdhg_band_options&);
+    bool, int, int, int, float, bool, long long, int, float, int, int, int, Graph<thrust::host_vector>*, const pdhg_band_options&);
 
 extern template
 double pdhg_dual_solver<thrust::device_vector>(
     Graph<thrust::device_vector>&, const Graph<thrust::device_vector>&, const Graph<thrust::device_vector>&,
-    bool, int, int, int, float, bool, long long, int, float, int, int, int, int, Graph<thrust::device_vector>*, const pdhg_band_options&);
+    bool, int, int, int, float, bool, long long, int, float, int, int, int, Graph<thrust::device_vector>*, const pdhg_band_options&);
