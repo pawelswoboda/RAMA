@@ -52,13 +52,14 @@ struct multicut_solver_options {
     int local_search_cycles = 0;
     int local_search_rounds = 100;
     bool local_search_multilevel = false;
-    // Fusion (PDHG only): the decomposition of the primal-dual algorithm, that of the purely primal
-    // contraction and that of contracting the rounding costs of an LP solve (fusion_lp_rounds rounds of
-    // fusion_lp_iter PDHG iterations) are fused: nodes are grouped where all agree and the problem
-    // contracted by the groups is solved by the same algorithm. The best proposal is fused with one
-    // proposal after the other (never worse than the best proposal).
+    // Fusion: the decomposition of the primal-dual algorithm, that of the purely primal contraction and the
+    // optional proposals below are fused: nodes are grouped where all agree and the problem contracted by the
+    // groups is solved by the same algorithm. The best proposal is fused with one proposal after the other
+    // (never worse than the best proposal). Default: 8 threshold dynamics proposals (fusion_mbo); optional:
+    // random and field proposals, PD on the original costs, the rounding of an LP solve (fusion_lp_rounds
+    // rounds of fusion_lp_iter PDHG iterations, 0 = off).
     bool fusion = false;
-    int fusion_lp_rounds = 5;
+    int fusion_lp_rounds = 0;
     int fusion_lp_iter = 200;
     // primal cycles in the LP solve of fusion
     int fusion_primal_cycles = 0;
@@ -67,7 +68,7 @@ struct multicut_solver_options {
     bool fusion_orig = false;
     // proposals of the purely primal contraction on costs perturbed by factors 1 + fusion_noise * [-1, 1]
     int fusion_random = 0;
-    float fusion_noise = 0.3f;
+    float fusion_noise = 0.5f;
     // proposals perturbed in addition by a smooth random field on the nodes (costs scaled by 1 + amp * field *
     // sign(c), field = i.i.d. noise averaged over iters rounds), fused in a chain of their own
     int fusion_field = 0;
@@ -77,7 +78,7 @@ struct multicut_solver_options {
     // (fusion_mbo_rounds rounds of signed diffusion + thresholding from a random start; attractive costs c enter as
     // cmax (c / cmax)^(1 + fusion_mbo_power)); fused together with the result, the fused problem is solved with
     // fusion (random and field proposals on the contracted graph)
-    int fusion_mbo = 0;
+    int fusion_mbo = 8;
     int fusion_mbo_rounds = 10;
     float fusion_mbo_power = 4.0f;
 
@@ -212,11 +213,11 @@ struct multicut_solver_options {
             ->check(CLI::NonNegativeNumber)
             ->group("Solver");
         app.add_flag("--fusion,!--no-fusion", fusion,
-            "Fuse the decompositions of PD, P and LP rounding by solving the problem contracted where they "
-            "agree (PDHG dual method only)")
+            "Fuse the decompositions of PD, P and the proposals of the --fusion-* options (default: 8 threshold "
+            "dynamics proposals) by solving the problem contracted where they agree")
             ->group("Solver");
         app.add_option("--fusion-lp-rounds", fusion_lp_rounds,
-            "Separation rounds of the LP solve for the rounding proposal of --fusion")
+            "Separation rounds of the LP solve for the rounding proposal of --fusion (0 = no LP rounding)")
             ->check(CLI::NonNegativeNumber)
             ->group("Solver");
         app.add_option("--fusion-primal-cycles", fusion_primal_cycles,
