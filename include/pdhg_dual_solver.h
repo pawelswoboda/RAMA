@@ -306,7 +306,7 @@ struct pdhg_lp {
     int add_factor_rows(const LiftedCutFactors<VectorType>& f, const Graph<VectorType>& base_G,
                         const Graph<VectorType>& lifted_G);
     int add_k4_rows(const int max_per_edge, const float min_violation);
-    int add_primal_cycles(const int max_len, const int max_triangles, const int seed = 0);
+    int add_primal_cycles(const int max_len);
     int add_band_stars(const pdhg_band_options& band, const int round);
     int prune_hidden_triangles();
     void rebuild();
@@ -812,12 +812,12 @@ int pdhg_lp<VectorType>::add_k4_rows(const int max_per_edge, const float min_vio
 // ends are long (on BSDS 80x80: >= 16 edges, mostly >= 30). Paths are taken in a BFS forest of the
 // joined graph (frontier expansion from the smallest node of every component), cycles of at most
 // max_len edges are fan-triangulated from an endpoint of the violated variable (the chords become
-// variables) and added, most violated first, at most max_triangles triangles. Fans from the lowest
+// variables) and added, most violated first. Fans from the lowest
 // common ancestor share triangles between cycles but are much worse (crop 80x80: -993.0 vs -961.3):
 // the shared chords end up in many rows, which makes their PDHG steps small. Returns the number of
 // new triangles.
 template<template<typename> class VectorType>
-int pdhg_lp<VectorType>::add_primal_cycles(const int max_len, const int max_triangles, const int seed)
+int pdhg_lp<VectorType>::add_primal_cycles(const int max_len)
 {
     const int m = num_edges(), n = num_nodes;
     if (m == 0) return 0;
@@ -868,34 +868,10 @@ int pdhg_lp<VectorType>::add_primal_cycles(const int max_len, const int max_tria
     const int* jh_ptr = thrust::raw_pointer_cast(jh.data());
     const int* je_ptr = thrust::raw_pointer_cast(je.data());
     VectorType<int> frontier(n);
-    if (seed == 0)
     {
         auto fend = thrust::copy_if(thrust::make_counting_iterator(0), thrust::make_counting_iterator(n), frontier.begin(),
             [=] PDHG_HOST_DEVICE (const int v) { return lab[v] == v && o_ptr[v + 1] > o_ptr[v]; });
         frontier.resize(std::distance(frontier.begin(), fend));
-    }
-    else
-    {
-        // root of each component: the node with the smallest hash (another BFS forest, other cycles)
-        VectorType<int> cl(n);
-        VectorType<unsigned long long> hk(n);
-        auto in = thrust::make_counting_iterator(0);
-        auto out = thrust::make_zip_iterator(thrust::make_tuple(cl.begin(), hk.begin()));
-        const unsigned long long s = (unsigned long long)seed;
-        auto oend = thrust::transform_if(in, in + n, out,
-            [=] PDHG_HOST_DEVICE (const int v) {
-                return thrust::make_tuple(lab[v], ((pdhg_detail::mix64(((unsigned long long)v << 16) ^ s) >> 32) << 32) | (unsigned long long)v);
-            },
-            [=] PDHG_HOST_DEVICE (const int v) { return o_ptr[v + 1] > o_ptr[v]; });
-        const int nr = std::distance(out, oend);
-        thrust::sort_by_key(cl.begin(), cl.begin() + nr, hk.begin());
-        VectorType<unsigned long long> rk(nr);
-        auto rend = thrust::reduce_by_key(cl.begin(), cl.begin() + nr, hk.begin(), thrust::make_discard_iterator(), rk.begin(),
-            thrust::equal_to<int>(), thrust::minimum<unsigned long long>());
-        const int nroots = std::distance(rk.begin(), rend.second);
-        frontier.resize(nroots);
-        thrust::transform(rk.begin(), rk.begin() + nroots, frontier.begin(),
-            [] PDHG_HOST_DEVICE (const unsigned long long k) { return (int)(k & 0xffffffffULL); });
     }
     thrust::for_each(frontier.begin(), frontier.end(), [=] PDHG_HOST_DEVICE (const int v) { d_ptr[v] = 0; });
     for (int level = 0; !frontier.empty(); ++level)
@@ -955,7 +931,7 @@ int pdhg_lp<VectorType>::add_primal_cycles(const int max_len, const int max_tria
                 v_ptr[i] = x_ptr[e] - s;
             });
     }
-    // keep short and violated cycles, most violated first, within the triangle budget
+    // keep short and violated cycles, most violated first
     {
         const int ml = max_len;
         auto first = thrust::make_zip_iterator(thrust::make_tuple(cviol.begin(), clen.begin(), cand.begin()));
@@ -973,9 +949,7 @@ int pdhg_lp<VectorType>::add_primal_cycles(const int max_len, const int max_tria
     VectorType<int> toff(nk + 1, 0);
     thrust::transform(clen.begin(), clen.end(), toff.begin(), [] PDHG_HOST_DEVICE (const int L) { return L - 2; });
     thrust::exclusive_scan(toff.begin(), toff.end(), toff.begin());
-    int keep = nk;
-    if (max_triangles > 0 && (int)toff[nk] > max_triangles)
-        keep = std::max(1, (int)(thrust::upper_bound(toff.begin(), toff.end(), max_triangles) - toff.begin()) - 1);
+    const int keep = nk;
     const int ntri = toff[keep];
     VectorType<int> v1(ntri), v2(ntri), v3(ntri), pathbuf(ntri + 2 * keep);
     {
@@ -1699,9 +1673,8 @@ Graph<VectorType> pdhg_lp<VectorType>::rounding_cost_graph(const bool flat) cons
 }
 
 // Dual solver: G is the union graph on input and holds the reduced costs
-// (on the union graph plus triangulation chords) on output. Returns the best lower bound. If roundings is
-// given, it receives the rounding costs (rounding_cost_graph) of the primal iterates after the separation
-// rounds 1, 2, 4, 8, ... and of the final one (last element), rounding_flat_G the flat ones of the final one
+// (on the union graph plus triangulation chords) on output. Returns the best lower bound. If rounding_G is
+// given, it receives the rounding costs (rounding_cost_graph) of the final primal iterate, rounding_flat_G
 // the flat ones.
 template<template<typename> class VectorType>
 double pdhg_dual_solver(Graph<VectorType>& G,
@@ -1711,8 +1684,6 @@ double pdhg_dual_solver(Graph<VectorType>& G,
                         const int max_cycle_length, const int num_iter,
                         const int num_outer_itr = 1, const float tol_ratio = 1e-4,
                         const bool verbose = true,
-                        const std::string& long_cycle_method = "bfs",
-                        const float triangle_budget_ratio = 0,
                         const long long max_raw_triangles = 0,
                         const int ring_radius = 0,
                         const float omega_scale = 0.03f,
@@ -1720,9 +1691,8 @@ double pdhg_dual_solver(Graph<VectorType>& G,
                         const int k4_per_edge = 0,
                         const int decode_passes = 0,
                         const int primal_cycle_len = 0,
-                        std::vector<Graph<VectorType>>* roundings = nullptr,
+                        Graph<VectorType>* rounding_G = nullptr,
                         Graph<VectorType>* rounding_flat_G = nullptr,
-                        const int primal_cycle_trees = 1,
                         const pdhg_band_options& band = pdhg_band_options())
 {
     MEASURE_CUMULATIVE_FUNCTION_EXECUTION_TIME;
@@ -1742,8 +1712,8 @@ double pdhg_dual_solver(Graph<VectorType>& G,
     double best_lb = lp.bound_of(lp.y);
     if (num_iter == 0 || num_outer_itr == 0 || (max_cycle_length < 3 && !use_cut_factors))
     {
-        if (roundings)
-            roundings->push_back(lp.rounding_cost_graph(false));
+        if (rounding_G)
+            *rounding_G = lp.rounding_cost_graph(false);
         if (rounding_flat_G)
             *rounding_flat_G = lp.rounding_cost_graph(true);
         return best_lb;
@@ -1754,11 +1724,8 @@ double pdhg_dual_solver(Graph<VectorType>& G,
     if (use_cut_factors && ring_radius > 0 && base_G.num_directed_edges() > 0)
         hop = compute_hop_pairs(base_G, ring_radius);
 
-    float cycle_start_ratio = 0.5f;
     // y_best changes counted, to skip the separation on reduced costs it was already done for
     int y_version = 0, separated_version = -1, empty_rounds = 0;
-    // rounds after which the rounding costs were taken resp. iterated
-    int snapshot_outer = -1, last_outer = -1;
     for (int outer = 0; outer < num_outer_itr; ++outer)
     {
         // Separation on the reduced costs of the best dual point.
@@ -1784,9 +1751,8 @@ double pdhg_dual_solver(Graph<VectorType>& G,
         int new_rows = 0, new_triangles = 0;
         if (new_dual && max_cycle_length >= 3)
         {
-            auto [v1, v2, v3, eff_ratio] = conflicted_cycles<VectorType>(red_G, max_cycle_length, tol_ratio, verbose,
-                long_cycle_method, triangle_budget_ratio, cycle_start_ratio, max_raw_triangles);
-            cycle_start_ratio = std::min(eff_ratio * 2.0f, 0.5f);
+            auto [v1, v2, v3] = conflicted_cycles<VectorType>(red_G, max_cycle_length, tol_ratio, verbose,
+                max_raw_triangles);
             new_triangles = lp.add_triangles(v1, v2, v3);
             new_rows += 3 * new_triangles;
         }
@@ -1823,8 +1789,7 @@ double pdhg_dual_solver(Graph<VectorType>& G,
         // the first round only if nothing else was found: the initial x cuts all repulsive edges)
         int new_primal = 0;
         if (primal_cycle_len > 0 && (outer > 0 || new_rows == 0))
-            for (int tree = 0; tree < primal_cycle_trees; ++tree)
-                new_primal += lp.add_primal_cycles(primal_cycle_len, 0, tree);
+            new_primal = lp.add_primal_cycles(primal_cycle_len);
         new_rows += 3 * new_primal;
         // band stars around the open boundaries of the primal iterate (in the first round only if nothing else was
         // found, as the primal cycles)
@@ -1894,12 +1859,6 @@ double pdhg_dual_solver(Graph<VectorType>& G,
                       << num_iter << " iterations "
                       << std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t_iter).count()
                       << " ms\n";
-        last_outer = outer;
-        if (roundings && ((outer + 1) & outer) == 0)
-        {
-            roundings->push_back(lp.rounding_cost_graph(false));
-            snapshot_outer = outer;
-        }
     }
     if (lp.num_rows() > 0)
     {
@@ -1911,8 +1870,8 @@ double pdhg_dual_solver(Graph<VectorType>& G,
                 std::cout << "pdhg decode (" << decode_passes << " passes): lower bound " << decoded_lb << "\n";
         }
     }
-    if (roundings && (roundings->empty() || snapshot_outer != last_outer))
-        roundings->push_back(lp.rounding_cost_graph(false));
+    if (rounding_G)
+        *rounding_G = lp.rounding_cost_graph(false);
     if (rounding_flat_G)
         *rounding_flat_G = lp.rounding_cost_graph(true);
     G = lp.reduced_cost_graph();
@@ -1922,9 +1881,9 @@ double pdhg_dual_solver(Graph<VectorType>& G,
 extern template
 double pdhg_dual_solver<thrust::host_vector>(
     Graph<thrust::host_vector>&, const Graph<thrust::host_vector>&, const Graph<thrust::host_vector>&,
-    bool, int, int, int, float, bool, const std::string&, float, long long, int, float, int, int, int, int, std::vector<Graph<thrust::host_vector>>*, Graph<thrust::host_vector>*, int, const pdhg_band_options&);
+    bool, int, int, int, float, bool, long long, int, float, int, int, int, int, Graph<thrust::host_vector>*, Graph<thrust::host_vector>*, const pdhg_band_options&);
 
 extern template
 double pdhg_dual_solver<thrust::device_vector>(
     Graph<thrust::device_vector>&, const Graph<thrust::device_vector>&, const Graph<thrust::device_vector>&,
-    bool, int, int, int, float, bool, const std::string&, float, long long, int, float, int, int, int, int, std::vector<Graph<thrust::device_vector>>*, Graph<thrust::device_vector>*, int, const pdhg_band_options&);
+    bool, int, int, int, float, bool, long long, int, float, int, int, int, int, Graph<thrust::device_vector>*, Graph<thrust::device_vector>*, const pdhg_band_options&);

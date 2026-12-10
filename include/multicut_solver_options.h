@@ -13,8 +13,6 @@ struct multicut_solver_options {
     int num_outer_itr_dual = 1;
     float mean_multiplier_mm = 0.05;
     float matching_thresh_crossover_ratio = 0.05;
-    float tri_memory_factor = 2.0;
-    float triangle_budget_ratio = 0;
     // Ceiling on triangles materialized by one cycle finder before
     // deduplication. Quadrangle/pentagon enumeration is O(deg^2)/O(deg^3) per
     // repulsive edge, so on dense graphs the raw count runs into the billions
@@ -37,8 +35,6 @@ struct multicut_solver_options {
     // Primal cycle separation in the PDHG lower bound (pdhg_lp::add_primal_cycles): cycles of at most
     // this many edges closed by cut variables inside components of joined variables (0 = off).
     int pdhg_primal_cycles = 0;
-    // BFS forests (different roots) per round of primal cycle separation: more cycles around each contour
-    int pdhg_primal_cycle_trees = 1;
     // Band stars in the PDHG lower bound (pdhg_lp::add_band_stars): all cycles
     // around an open boundary in a band of slack max(slack, ratio * length) around the shortest one (-1 = off);
     // candidates per round (only those whose shortest path has at most max_dist hops, 0 = any), edges per band, new
@@ -57,7 +53,6 @@ struct multicut_solver_options {
     bool verbose = false;
     bool sanitize_graph = false;
     bool use_lifted_cut_constraints = true;
-    bool lifted_path_contraction = false;
     bool lifted_matching = false;
     bool lifted_triangle_contraction = true;
     int local_search_cycles = 0;
@@ -66,17 +61,14 @@ struct multicut_solver_options {
     // Fusion (PDHG only): the decomposition of the primal-dual algorithm, that of the purely primal
     // contraction and that of contracting the rounding costs of an LP solve (fusion_lp_rounds rounds of
     // fusion_lp_iter PDHG iterations) are fused: nodes are grouped where all agree and the problem
-    // contracted by the groups is solved by the same algorithm, with fusion again up to fusion_depth levels.
+    // contracted by the groups is solved by the same algorithm.
     // On problems with at most fusion_flat_nodes nodes, the flat rounding costs are contracted as well.
     bool fusion = false;
     int fusion_lp_rounds = 5;
     int fusion_lp_iter = 200;
-    int fusion_depth = 1;
     int fusion_flat_nodes = 20000;
-    // primal cycles in the LP solve of fusion; roundings of that many LP solutions of the cutting plane
-    // loop (the final one, then those after rounds 2^k) are proposals
+    // primal cycles in the LP solve of fusion
     int fusion_primal_cycles = 0;
-    int fusion_lp_snapshots = 1;
     // also fuse the decomposition of the primal-dual algorithm on the original costs (every level's dual is
     // solved on the contracted original costs and only chooses the contraction set)
     bool fusion_orig = false;
@@ -90,7 +82,6 @@ struct multicut_solver_options {
     int fusion_field_iters = 10;
     // how proposals are fused: all (at once), seq (best so far with one after the other), both
     std::string fusion_mode = "all";
-    std::string long_cycle_method = "bfs";
 
     multicut_solver_options() { }
     multicut_solver_options(const std::string& solver_type) {
@@ -105,7 +96,7 @@ struct multicut_solver_options {
         const int _num_outer_itr_dual,
         const float _mean_multiplier_mm,
         const float _matching_thresh_crossover_ratio,
-        const float _tri_memory_factor,
+        const float /* formerly tri_memory_factor, ignored */,
         const bool _only_compute_lb,
         const int _max_time_sec,
         const bool _dump_timeline = false,
@@ -117,7 +108,6 @@ struct multicut_solver_options {
         num_outer_itr_dual(_num_outer_itr_dual),
         mean_multiplier_mm(_mean_multiplier_mm),
         matching_thresh_crossover_ratio(_matching_thresh_crossover_ratio),
-        tri_memory_factor(_tri_memory_factor),
         only_compute_lb(_only_compute_lb),
         max_time_sec(_max_time_sec),
         dump_timeline(_dump_timeline),
@@ -160,8 +150,8 @@ struct multicut_solver_options {
 
         // --- Dual solver options ---
         app.add_option("--max-cycle-length-lb", max_cycle_length_lb,
-            "Max cycle length for initial lower-bound computation [0-100]")
-            ->check(CLI::Range(0, 100))
+            "Max cycle length for initial lower-bound computation [0-5]")
+            ->check(CLI::Range(0, 5))
             ->group("Dual solver");
         app.add_option("--num-dual-itr-lb", num_dual_itr_lb,
             "PDHG iterations per separation round for the lower bound")
@@ -171,15 +161,11 @@ struct multicut_solver_options {
             "Outer dual iterations (re-detects conflicted cycles)")
             ->check(CLI::NonNegativeNumber)
             ->group("Dual solver");
-        app.add_option("--long-cycle-method", long_cycle_method,
-            "Method for cycles longer than 5: \"bfs\" or \"mst\"")
-            ->check(CLI::IsMember({"bfs", "mst"}))
-            ->group("Dual solver");
 
         // --- Primal solver options ---
         app.add_option("--max-cycle-length-primal", max_cycle_length_primal,
-            "Max cycle length for primal reparametrization [0-100]")
-            ->check(CLI::Range(0, 100))
+            "Max cycle length for primal reparametrization [0-5]")
+            ->check(CLI::Range(0, 5))
             ->group("Primal solver");
         app.add_option("--num-dual-itr-primal", num_dual_itr_primal,
             "PDHG iterations on every contraction level")
@@ -208,10 +194,6 @@ struct multicut_solver_options {
             use_lifted_cut_constraints,
             "Use lifted cut constraints when lifted edges are present (default: on)")
             ->group("Solver");
-        app.add_flag("--lifted-path-contraction,!--no-lifted-path-contraction",
-            lifted_path_contraction,
-            "Contract base paths of attractive lifted edges before matching/MST (default: off)")
-            ->group("Solver");
         app.add_flag("--lifted-matching,!--no-lifted-matching", lifted_matching,
             "Use matching contraction also on lifted instances (default: off, MST only)")
             ->group("Solver");
@@ -239,10 +221,6 @@ struct multicut_solver_options {
             "Separation rounds of the LP solve for the rounding proposal of --fusion")
             ->check(CLI::NonNegativeNumber)
             ->group("Solver");
-        app.add_option("--fusion-depth", fusion_depth,
-            "Levels of fusion: the fused problem is solved with fusion again while the depth is not reached")
-            ->check(CLI::PositiveNumber)
-            ->group("Solver");
         app.add_option("--fusion-flat-nodes", fusion_flat_nodes,
             "Largest problem (nodes) on which fusion also contracts the flat LP rounding costs 1 - 2x")
             ->check(CLI::NonNegativeNumber)
@@ -250,10 +228,6 @@ struct multicut_solver_options {
         app.add_option("--fusion-primal-cycles", fusion_primal_cycles,
             "Primal cycle length in the LP solve of --fusion (0 = off)")
             ->check(CLI::NonNegativeNumber)
-            ->group("Solver");
-        app.add_option("--fusion-lp-snapshots", fusion_lp_snapshots,
-            "Number of LP solutions of the cutting plane loop of --fusion whose roundings are proposals")
-            ->check(CLI::PositiveNumber)
             ->group("Solver");
         app.add_option("--fusion-mode", fusion_mode,
             "Fusion of the proposals: all (at once), seq (the best so far with one after the other), both")
@@ -290,14 +264,6 @@ struct multicut_solver_options {
             ->group("Solver");
 
         // --- Advanced ---
-        app.add_option("--tri-memory-factor", tri_memory_factor,
-            "Expected triangles per repulsive edge (for memory pre-allocation)")
-            ->check(CLI::PositiveNumber)
-            ->group("Advanced");
-        app.add_option("--triangle-budget-ratio", triangle_budget_ratio,
-            "Keep only top fraction of triangles by cycle strength (0 = no limit)")
-            ->check(CLI::NonNegativeNumber)
-            ->group("Dual solver");
         app.add_option("--ring-radius", ring_radius,
             "Lifted ring factors on BFS layers up to this depth (0 = off)")
             ->check(CLI::NonNegativeNumber)
@@ -320,10 +286,6 @@ struct multicut_solver_options {
             "for the primal heuristics (0 = reduced costs)")
             ->check(CLI::NonNegativeNumber)
             ->group("Dual solver");
-        app.add_option("--pdhg-primal-cycle-trees", pdhg_primal_cycle_trees,
-            "BFS forests with different roots per round of primal cycle separation")
-            ->check(CLI::PositiveNumber)
-            ->group("Solver");
         app.add_option("--pdhg-band-slack", pdhg_band_slack,
             "PDHG: band stars, all cycles around an open boundary of the primal iterate in a band of this slack around "
             "the shortest one (-1 = off)")
@@ -395,8 +357,6 @@ struct multicut_solver_options {
             ", num_outer_itr_dual: " + std::to_string(num_outer_itr_dual) +
             ", mean_multiplier_mm: " + std::to_string(mean_multiplier_mm) +
             ", matching_thresh_crossover_ratio: " + std::to_string(matching_thresh_crossover_ratio) +
-            ", tri_memory_factor: " + std::to_string(tri_memory_factor) +
-            ", triangle_budget_ratio: " + std::to_string(triangle_budget_ratio) +
             ", max_raw_triangles: " + std::to_string(max_raw_triangles) +
             ", ring_radius: " + std::to_string(ring_radius) +
             ", k4_factors: " + std::to_string(k4_factors) +
@@ -404,7 +364,6 @@ struct multicut_solver_options {
             ", pdhg_restart_period: " + std::to_string(pdhg_restart_period) +
             ", pdhg_decode: " + std::to_string(pdhg_decode) +
             ", pdhg_primal_cycles: " + std::to_string(pdhg_primal_cycles) +
-            ", pdhg_primal_cycle_trees: " + std::to_string(pdhg_primal_cycle_trees) +
             ", pdhg_band_slack: " + std::to_string(pdhg_band_slack) +
             ", pdhg_band_ratio: " + std::to_string(pdhg_band_ratio) +
             ", pdhg_band_candidates: " + std::to_string(pdhg_band_candidates) +
@@ -417,7 +376,6 @@ struct multicut_solver_options {
             ", max_time_sec: " + std::to_string(max_time_sec) +
             ", sanitize_graph: " + std::to_string(sanitize_graph) +
             ", use_lifted_cut_constraints: " + std::to_string(use_lifted_cut_constraints) +
-            ", lifted_path_contraction: " + std::to_string(lifted_path_contraction) +
             ", lifted_matching: " + std::to_string(lifted_matching) +
             ", lifted_triangle_contraction: " + std::to_string(lifted_triangle_contraction) +
             ", local_search_cycles: " + std::to_string(local_search_cycles) +
@@ -426,10 +384,8 @@ struct multicut_solver_options {
             ", fusion: " + std::to_string(fusion) +
             ", fusion_lp_rounds: " + std::to_string(fusion_lp_rounds) +
             ", fusion_lp_iter: " + std::to_string(fusion_lp_iter) +
-            ", fusion_depth: " + std::to_string(fusion_depth) +
             ", fusion_flat_nodes: " + std::to_string(fusion_flat_nodes) +
             ", fusion_primal_cycles: " + std::to_string(fusion_primal_cycles) +
-            ", fusion_lp_snapshots: " + std::to_string(fusion_lp_snapshots) +
             ", fusion_orig: " + std::to_string(fusion_orig) +
             ", fusion_mode: " + fusion_mode +
             ", fusion_random: " + std::to_string(fusion_random) +
@@ -437,7 +393,6 @@ struct multicut_solver_options {
             ", fusion_field: " + std::to_string(fusion_field) +
             ", fusion_field_amp: " + std::to_string(fusion_field_amp) +
             ", fusion_field_iters: " + std::to_string(fusion_field_iters) +
-            ", long_cycle_method: " + long_cycle_method +
             ", verbose: " + std::to_string(verbose) + "\n";
     }
 

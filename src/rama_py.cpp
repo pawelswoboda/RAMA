@@ -92,7 +92,6 @@ PYBIND11_MODULE(rama_py, m) {
         .def_readwrite("num_outer_itr_dual", &multicut_solver_options::num_outer_itr_dual)
         .def_readwrite("mean_multiplier_mm", &multicut_solver_options::mean_multiplier_mm)
         .def_readwrite("matching_thresh_crossover_ratio", &multicut_solver_options::matching_thresh_crossover_ratio)
-        .def_readwrite("tri_memory_factor", &multicut_solver_options::tri_memory_factor)
         .def_readwrite("only_compute_lb", &multicut_solver_options::only_compute_lb)
         .def_readwrite("max_time_sec", &multicut_solver_options::max_time_sec)
         .def_readwrite("verbose", &multicut_solver_options::verbose)

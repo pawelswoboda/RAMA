@@ -7,8 +7,6 @@ add_library(rama_cpu STATIC
     find_triangles_cpu.cpp
     find_quadrangles_cpu.cpp
     find_pentagons_cpu.cpp
-    find_cycles_bfs_cpu.cpp
-    find_cycles_mst_cpu.cpp
     lifted_local_search_cpu.cpp
     maximum_matching_cpu.cpp
     mst_boruvka_cpu.cpp
@@ -28,8 +26,6 @@ if(WITH_CUDA)
         find_triangles_gpu.cu
         find_quadrangles_gpu.cu
         find_pentagons_gpu.cu
-        find_cycles_bfs_gpu.cu
-        find_cycles_mst_gpu.cu
         lifted_local_search_gpu.cu
         maximum_matching_gpu.cu
         mst_boruvka_gpu.cu

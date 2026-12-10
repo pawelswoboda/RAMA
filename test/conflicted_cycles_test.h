@@ -33,15 +33,15 @@ void test_mixed_graph()
     // 4-cycles: 7 triangles, 2 overlap with 3-cycles → 10 unique combined
     // 5-cycles: 3 triangles, all already present → still 10 unique
     {
-        auto [v1, v2, v3, eff] = conflicted_cycles<VectorType>(G, 3);
+        auto [v1, v2, v3] = conflicted_cycles<VectorType>(G, 3);
         test(v1.size() == 5, "mixed graph max_cycle_length=3 should give 5 triangles");
     }
     {
-        auto [v1, v2, v3, eff] = conflicted_cycles<VectorType>(G, 4);
+        auto [v1, v2, v3] = conflicted_cycles<VectorType>(G, 4);
         test(v1.size() == 10, "mixed graph max_cycle_length=4 should give 10 triangles");
     }
     {
-        auto [v1, v2, v3, eff] = conflicted_cycles<VectorType>(G, 5);
+        auto [v1, v2, v3] = conflicted_cycles<VectorType>(G, 5);
         test(v1.size() == 10, "mixed graph max_cycle_length=5 should give 10 triangles");
     }
 }
@@ -63,15 +63,15 @@ void test_3_cycle()
                         costs.begin(), costs.end());
 
     {
-        auto [v1, v2, v3, eff] = conflicted_cycles<VectorType>(G, 3);
+        auto [v1, v2, v3] = conflicted_cycles<VectorType>(G, 3);
         test(v1.size() == 1, "3-cycle with max_cycle_length=3 should give 1 triangle");
     }
     {
-        auto [v1, v2, v3, eff] = conflicted_cycles<VectorType>(G, 4);
+        auto [v1, v2, v3] = conflicted_cycles<VectorType>(G, 4);
         test(v1.size() == 1, "3-cycle with max_cycle_length=4 should give 1 triangle");
     }
     {
-        auto [v1, v2, v3, eff] = conflicted_cycles<VectorType>(G, 5);
+        auto [v1, v2, v3] = conflicted_cycles<VectorType>(G, 5);
         test(v1.size() == 1, "3-cycle with max_cycle_length=5 should give 1 triangle");
     }
 }
@@ -93,15 +93,15 @@ void test_4_cycle()
                         costs.begin(), costs.end());
 
     {
-        auto [v1, v2, v3, eff] = conflicted_cycles<VectorType>(G, 3);
+        auto [v1, v2, v3] = conflicted_cycles<VectorType>(G, 3);
         test(v1.size() == 0, "4-cycle with max_cycle_length=3 should give 0 triangles");
     }
     {
-        auto [v1, v2, v3, eff] = conflicted_cycles<VectorType>(G, 4);
+        auto [v1, v2, v3] = conflicted_cycles<VectorType>(G, 4);
         test(v1.size() == 2, "4-cycle with max_cycle_length=4 should give 2 triangles");
     }
     {
-        auto [v1, v2, v3, eff] = conflicted_cycles<VectorType>(G, 5);
+        auto [v1, v2, v3] = conflicted_cycles<VectorType>(G, 5);
         test(v1.size() == 2, "4-cycle with max_cycle_length=5 should give 2 triangles");
     }
 }
@@ -124,15 +124,15 @@ void test_4_cycle_non_conflicting()
                         costs.begin(), costs.end());
 
     {
-        auto [v1, v2, v3, eff] = conflicted_cycles<VectorType>(G, 3);
+        auto [v1, v2, v3] = conflicted_cycles<VectorType>(G, 3);
         test(v1.size() == 0, "non-conflicting 4-cycle max_cycle_length=3 should give 0");
     }
     {
-        auto [v1, v2, v3, eff] = conflicted_cycles<VectorType>(G, 4);
+        auto [v1, v2, v3] = conflicted_cycles<VectorType>(G, 4);
         test(v1.size() == 0, "non-conflicting 4-cycle max_cycle_length=4 should give 0");
     }
     {
-        auto [v1, v2, v3, eff] = conflicted_cycles<VectorType>(G, 5);
+        auto [v1, v2, v3] = conflicted_cycles<VectorType>(G, 5);
         test(v1.size() == 0, "non-conflicting 4-cycle max_cycle_length=5 should give 0");
     }
 }
@@ -154,15 +154,15 @@ void test_5_cycle()
                         costs.begin(), costs.end());
 
     {
-        auto [v1, v2, v3, eff] = conflicted_cycles<VectorType>(G, 3);
+        auto [v1, v2, v3] = conflicted_cycles<VectorType>(G, 3);
         test(v1.size() == 0, "5-cycle with max_cycle_length=3 should give 0 triangles");
     }
     {
-        auto [v1, v2, v3, eff] = conflicted_cycles<VectorType>(G, 4);
+        auto [v1, v2, v3] = conflicted_cycles<VectorType>(G, 4);
         test(v1.size() == 0, "5-cycle with max_cycle_length=4 should give 0 triangles");
     }
     {
-        auto [v1, v2, v3, eff] = conflicted_cycles<VectorType>(G, 5);
+        auto [v1, v2, v3] = conflicted_cycles<VectorType>(G, 5);
         test(v1.size() == 3, "5-cycle with max_cycle_length=5 should give 3 triangles");
     }
 }
@@ -193,8 +193,8 @@ void test_dense_graph_triangle_cap()
     size_t prev_size = 0;
     for (const long long cap : {1000LL, 100000LL, 0LL})
     {
-        auto [v1, v2, v3, eff] =
-            conflicted_cycles<VectorType>(G, 5, 1e-4, false, "bfs", 0, 0.5f, cap);
+        auto [v1, v2, v3] =
+            conflicted_cycles<VectorType>(G, 5, 1e-4, false, cap);
 
         // The cap bounds raw triangles per finder; dedup only shrinks the
         // result, and there are three finders (3-, 4- and 5-cycles).

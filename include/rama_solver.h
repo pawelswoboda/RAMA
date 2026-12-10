@@ -150,8 +150,8 @@ void validate_clustering_connectivity(
             " clusters are disconnected in the base graph");
 }
 
-// Greedy contraction loop. Repeatedly contracts base edges (lifted path
-// contraction, matching or MST) until nothing is left to contract. If
+// Greedy contraction loop. Repeatedly contracts base edges (matching or
+// MST) until nothing is left to contract. If
 // with_dual, the costs are reparametrized by a few dual iterations before
 // every contraction (iteration > 0; the caller does the initial dual solve).
 // With guide costs (guide_base0 / guide_lifted0, the reparametrized costs of
@@ -175,8 +175,6 @@ VectorType<int> contraction_loop(Graph<VectorType>& base_G, Graph<VectorType>& l
     const bool guided = guide_base0 != nullptr;
     Graph<VectorType> guide_base, guide_lifted;
 
-    Graph<VectorType> orig_base_G = base_G;
-
     // Matching contracts each positive edge in isolation, blind to negative
     // lifted edges between the merged clusters' neighbourhoods. On lifted
     // instances this greedy behaviour is much worse than the MST
@@ -191,12 +189,10 @@ VectorType<int> contraction_loop(Graph<VectorType>& base_G, Graph<VectorType>& l
     {
         if (iter > 0 && with_dual)
         {
-            orig_base_G = base_G;
             Graph<VectorType> union_G = create_union_graph(base_G, lifted_G);
             pdhg_dual_solver<VectorType>(union_G, base_G, lifted_G, use_cut_factors,
                                          opts.max_cycle_length_primal, opts.num_dual_itr_primal, 1, 1e-4,
-                                         opts.verbose, opts.long_cycle_method,
-                                         opts.triangle_budget_ratio, opts.max_raw_triangles,
+                                         opts.verbose, opts.max_raw_triangles,
                                          opts.ring_radius, opts.pdhg_omega,
                                          opts.pdhg_restart_period, opts.k4_factors, opts.pdhg_decode,
                                          opts.pdhg_primal_cycles);
@@ -216,58 +212,36 @@ VectorType<int> contraction_loop(Graph<VectorType>& base_G, Graph<VectorType>& l
 
         VectorType<int> cur_node_mapping;
         int nr_edges_to_contract = 0;
-        bool used_lifted_contraction = false;
 
-        // For lifted problems, first try path contraction: for each
-        // attractive lifted edge, find a base-graph path through
-        // non-negative edges and merge all nodes along it.
-        // Uses reparametrized costs for path finding (non-negative filter).
-        if (lifted_G.num_directed_edges() > 0 && opts.lifted_path_contraction)
+        if (try_matching)
         {
             std::tie(cur_node_mapping, nr_edges_to_contract) =
-                find_lifted_contraction_mapping<VectorType>(sel_base_G, sel_lifted_G, opts.verbose);
-            if (nr_edges_to_contract > 0)
+                contraction_mapping_by_maximum_matching<VectorType>(
+                    sel_base_G, opts.mean_multiplier_mm, opts.verbose);
+
+            if (opts.verbose)
+                std::cout << "contraction " << iter << ": matching ("
+                          << nr_edges_to_contract << " edges)\n";
+
+            if (nr_edges_to_contract < (int)base_G.num_nodes() * opts.matching_thresh_crossover_ratio)
             {
-                used_lifted_contraction = true;
                 if (opts.verbose)
-                    std::cout << "contraction " << iter << ": lifted path ("
-                              << nr_edges_to_contract << " edges)\n";
+                {
+                    std::cout << "# edges to contract = " << nr_edges_to_contract
+                              << ", # vertices = " << base_G.num_nodes() << "\n";
+                    std::cout << "switching to MST based contraction edge selection\n";
+                }
+                try_matching = false;
             }
         }
-
-        // Fall back to regular base-edge contraction (matching or MST)
-        if (nr_edges_to_contract == 0)
+        else
         {
-            if (try_matching)
-            {
-                std::tie(cur_node_mapping, nr_edges_to_contract) =
-                    contraction_mapping_by_maximum_matching<VectorType>(
-                        sel_base_G, opts.mean_multiplier_mm, opts.verbose);
+            std::tie(cur_node_mapping, nr_edges_to_contract) =
+                find_contraction_mapping<VectorType>(sel_base_G, sel_lifted_G, opts.verbose);
 
-                if (opts.verbose)
-                    std::cout << "contraction " << iter << ": matching ("
-                              << nr_edges_to_contract << " edges)\n";
-
-                if (nr_edges_to_contract < (int)base_G.num_nodes() * opts.matching_thresh_crossover_ratio)
-                {
-                    if (opts.verbose)
-                    {
-                        std::cout << "# edges to contract = " << nr_edges_to_contract
-                                  << ", # vertices = " << base_G.num_nodes() << "\n";
-                        std::cout << "switching to MST based contraction edge selection\n";
-                    }
-                    try_matching = false;
-                }
-            }
-            else
-            {
-                std::tie(cur_node_mapping, nr_edges_to_contract) =
-                    find_contraction_mapping<VectorType>(sel_base_G, sel_lifted_G, opts.verbose);
-
-                if (opts.verbose)
-                    std::cout << "contraction " << iter << ": MST ("
-                              << nr_edges_to_contract << " edges)\n";
-            }
+            if (opts.verbose)
+                std::cout << "contraction " << iter << ": MST ("
+                          << nr_edges_to_contract << " edges)\n";
         }
 
         // When nothing else can be contracted, merge triangles of an attractive
@@ -288,14 +262,7 @@ VectorType<int> contraction_loop(Graph<VectorType>& base_G, Graph<VectorType>& l
             break;
         }
 
-        // When lifted path contraction is used, contract the original
-        // (pre-reparametrization) base graph. Union-graph dual solving
-        // distributes lifted cost into base edges, inflating their costs.
-        // Using original costs ensures remaining edges accurately reflect
-        // whether they should be cut or kept.
-        Graph<VectorType> new_base_G = used_lifted_contraction
-            ? orig_base_G.contract(cur_node_mapping)
-            : base_G.contract(cur_node_mapping);
+        Graph<VectorType> new_base_G = base_G.contract(cur_node_mapping);
 
         if (opts.verbose)
         {
@@ -304,10 +271,11 @@ VectorType<int> contraction_loop(Graph<VectorType>& base_G, Graph<VectorType>& l
         }
         assert(new_base_G.num_nodes() < base_G.num_nodes());
 
-        // Lifted path contraction may contract negative base edges (the
-        // positive lifted cost outweighs them), so negative self-loops are
-        // expected. Only check for bad contractions on regular contraction.
-        if (!guided && !used_lifted_contraction && !used_triangle_contraction &&
+        // Lifted triangle contraction contracts negative base edges (the
+        // positive lifted cost outweighs them), and with guide costs the
+        // contracted costs are not the ones the set was chosen on: negative
+        // self-loops are expected there.
+        if (!guided && !used_triangle_contraction &&
             has_bad_contractions<VectorType>(new_base_G))
             throw std::runtime_error("Found bad contractions");
 
@@ -627,11 +595,9 @@ rama_solver(Graph<VectorType>& base_G, Graph<VectorType>& lifted_G,
     Graph<VectorType> union_G = create_union_graph(base_G, lifted_G);
     double final_lb = pdhg_dual_solver<VectorType>(union_G, base_G, lifted_G,
         use_cut_factors, opts.max_cycle_length_lb, opts.num_dual_itr_lb,
-        opts.num_outer_itr_dual, 1e-4, opts.verbose, opts.long_cycle_method,
-        opts.triangle_budget_ratio, opts.max_raw_triangles, opts.ring_radius, opts.pdhg_omega,
+        opts.num_outer_itr_dual, 1e-4, opts.verbose, opts.max_raw_triangles, opts.ring_radius, opts.pdhg_omega,
         opts.pdhg_restart_period, opts.k4_factors, opts.only_compute_lb ? 0 : opts.pdhg_decode,
-        opts.pdhg_primal_cycles, nullptr, nullptr, opts.pdhg_primal_cycle_trees,
-        rama_solver_detail::band_options(opts));
+        opts.pdhg_primal_cycles, nullptr, nullptr, rama_solver_detail::band_options(opts));
     std::tie(base_G, lifted_G) = extract_costs_from_union(union_G, base_G);
     // reparametrized costs of the initial dual: the guide of the original-cost proposal of fusion
     Graph<VectorType> guide_base, guide_lifted;
@@ -660,7 +626,6 @@ rama_solver(Graph<VectorType>& base_G, Graph<VectorType>& lifted_G,
         auto [cb, cl] = rama_solver_detail::contract_by_clustering<VectorType>(
             input_base_G, input_lifted_G, labels);
         multicut_solver_options merge_opts = opts;
-        merge_opts.lifted_path_contraction = false;
         merge_opts.dump_timeline = false;
         std::vector<std::vector<int>> no_timeline;
         VectorType<int> merge_mapping = rama_solver_detail::contraction_loop<VectorType>(
@@ -758,7 +723,6 @@ rama_solver(Graph<VectorType>& base_G, Graph<VectorType>& lifted_G,
                 {
                     auto [cb, cl] = rama_solver_detail::contract_by_clustering<VectorType>(rb, rl, lab);
                     multicut_solver_options merge_opts = opts;
-                    merge_opts.lifted_path_contraction = false;
                     merge_opts.dump_timeline = false;
                     VectorType<int> merge_mapping = rama_solver_detail::contraction_loop<VectorType>(
                         cb, cl, merge_opts, false, false, is_lifted, no_timeline, begin);
@@ -781,23 +745,16 @@ rama_solver(Graph<VectorType>& base_G, Graph<VectorType>& lifted_G,
         if (opts.fusion_lp_rounds > 0)
         {
             const bool flat = input_base_G.num_nodes() <= opts.fusion_flat_nodes;
-            Graph<VectorType> xu = create_union_graph(input_base_G, input_lifted_G), rounding_flat_G;
-            std::vector<Graph<VectorType>> roundings;
+            Graph<VectorType> xu = create_union_graph(input_base_G, input_lifted_G), rounding_G, rounding_flat_G;
             // the bound of this LP solve (e.g. with band stars, which the single round of PD does not add) is a bound
             // of the problem as well
             final_lb = std::max(final_lb, pdhg_dual_solver<VectorType>(xu, input_base_G, input_lifted_G, use_cut_factors,
                 opts.max_cycle_length_lb, opts.fusion_lp_iter, opts.fusion_lp_rounds, 1e-4, opts.verbose,
-                opts.long_cycle_method, opts.triangle_budget_ratio, opts.max_raw_triangles, opts.ring_radius,
+                opts.max_raw_triangles, opts.ring_radius,
                 opts.pdhg_omega, opts.pdhg_restart_period, opts.k4_factors, 0, opts.fusion_primal_cycles,
-                &roundings, flat ? &rounding_flat_G : nullptr, opts.pdhg_primal_cycle_trees,
-                rama_solver_detail::band_options(opts)));
-            // the rounding of the final LP solution, of the earlier ones (cutting plane rounds 1, 2, 4, ...)
-            // if requested, and the flat rounding
-            std::vector<const Graph<VectorType>*> rgs;
-            for (int k = (int)roundings.size() - 1; k >= 0 && (int)rgs.size() < opts.fusion_lp_snapshots; --k)
-                rgs.push_back(&roundings[k]);
-            rgs.push_back(&rounding_flat_G);
-            for (const Graph<VectorType>* rg : rgs)
+                &rounding_G, flat ? &rounding_flat_G : nullptr, rama_solver_detail::band_options(opts)));
+            // the rounding of the LP solution and the flat rounding
+            for (const Graph<VectorType>* rg : {&rounding_G, &rounding_flat_G})
             {
                 if (rg->num_directed_edges() == 0)
                     continue;
@@ -821,8 +778,7 @@ rama_solver(Graph<VectorType>& base_G, Graph<VectorType>& lifted_G,
             if (fb.num_directed_edges() == 0)
                 return VectorType<int>();
             multicut_solver_options fopts = opts;
-            fopts.fusion_depth = opts.fusion_depth - 1;
-            fopts.fusion = fopts.fusion_depth > 0;
+            fopts.fusion = false;
             fopts.dump_timeline = false;
             fopts.verbose = false;
             if (opts.num_dual_itr_lb == 0)
@@ -855,7 +811,7 @@ rama_solver(Graph<VectorType>& base_G, Graph<VectorType>& lifted_G,
             energies.push_back(energy_of(lab));
         if (opts.verbose)
             for (int k = 0; k < (int)proposals.size(); ++k)
-                std::cout << "fusion (depth " << opts.fusion_depth << ", " << input_base_G.num_nodes()
+                std::cout << "fusion (" << input_base_G.num_nodes()
                           << " nodes): proposal " << k << " energy " << energies[k] << "\n";
         int best_k = std::min_element(energies.begin(), energies.end()) - energies.begin();
         VectorType<int> best = proposals[best_k];

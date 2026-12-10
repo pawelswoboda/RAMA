@@ -71,28 +71,6 @@ target_link_libraries(find_pentagons_cpu_test rama_cpu)
 add_test(NAME find_pentagons_cpu COMMAND find_pentagons_cpu_test)
 
 if(WITH_CUDA)
-    add_executable(find_cycles_bfs_gpu_test find_cycles_bfs_gpu_test.cu)
-    target_compile_definitions(find_cycles_bfs_gpu_test PRIVATE ${GPU_COMPILE_DEFINITIONS})
-    target_link_libraries(find_cycles_bfs_gpu_test rama_gpu)
-    add_test(NAME find_cycles_bfs_gpu COMMAND find_cycles_bfs_gpu_test)
-endif()
-
-add_executable(find_cycles_bfs_cpu_test find_cycles_bfs_cpu_test.cpp)
-target_link_libraries(find_cycles_bfs_cpu_test rama_cpu)
-add_test(NAME find_cycles_bfs_cpu COMMAND find_cycles_bfs_cpu_test)
-
-if(WITH_CUDA)
-    add_executable(find_cycles_mst_gpu_test find_cycles_mst_gpu_test.cu)
-    target_compile_definitions(find_cycles_mst_gpu_test PRIVATE ${GPU_COMPILE_DEFINITIONS})
-    target_link_libraries(find_cycles_mst_gpu_test rama_gpu)
-    add_test(NAME find_cycles_mst_gpu COMMAND find_cycles_mst_gpu_test)
-endif()
-
-add_executable(find_cycles_mst_cpu_test find_cycles_mst_cpu_test.cpp)
-target_link_libraries(find_cycles_mst_cpu_test rama_cpu)
-add_test(NAME find_cycles_mst_cpu COMMAND find_cycles_mst_cpu_test)
-
-if(WITH_CUDA)
     add_executable(conflicted_cycles_gpu_test conflicted_cycles_gpu_test.cu)
     target_compile_definitions(conflicted_cycles_gpu_test PRIVATE ${GPU_COMPILE_DEFINITIONS})
     target_link_libraries(conflicted_cycles_gpu_test rama_gpu)

@@ -6,4 +6,4 @@
 template
 double pdhg_dual_solver<thrust::host_vector>(
     Graph<thrust::host_vector>&, const Graph<thrust::host_vector>&, const Graph<thrust::host_vector>&,
-    bool, int, int, int, float, bool, const std::string&, float, long long, int, float, int, int, int, int, std::vector<Graph<thrust::host_vector>>*, Graph<thrust::host_vector>*, int, const pdhg_band_options&);
+    bool, int, int, int, float, bool, long long, int, float, int, int, int, int, Graph<thrust::host_vector>*, Graph<thrust::host_vector>*, const pdhg_band_options&);

@@ -4,7 +4,6 @@
 #include "conflicted_cycles.h"
 
 template
-std::tuple<thrust::host_vector<int>, thrust::host_vector<int>, thrust::host_vector<int>, float>
+std::tuple<thrust::host_vector<int>, thrust::host_vector<int>, thrust::host_vector<int>>
 conflicted_cycles<thrust::host_vector>(
-    const Graph<thrust::host_vector>&, int, float, bool, const std::string&, float, float,
-    long long);
+    const Graph<thrust::host_vector>&, int, float, bool, long long);
