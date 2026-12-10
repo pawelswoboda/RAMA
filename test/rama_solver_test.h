@@ -214,6 +214,7 @@ void test_solver_pdhg_primal_cycles()
         Graph<VectorType> G(8, i.begin(), i.end(), j.begin(), j.end(), c.begin(), c.end());
         multicut_solver_options opts("D");
         opts.verbose = false;
+        opts.pdhg_primal_cycles = 0;
         opts.pdhg_band_slack = 0;
         opts.pdhg_band_max_dist = max_dist;
         opts.num_dual_itr_lb = 1000;

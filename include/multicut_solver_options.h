@@ -382,6 +382,8 @@ private:
             max_cycle_length_lb = 4;
             num_dual_itr_lb = 200;
             num_outer_itr_dual = 5;
+            // long cycles around open boundaries and triangles of the primal iterate (separated from round 1 on)
+            pdhg_primal_cycles = 32;
             only_compute_lb = true;
         }
         else
