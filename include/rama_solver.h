@@ -597,7 +597,7 @@ rama_solver(Graph<VectorType>& base_G, Graph<VectorType>& lifted_G,
         use_cut_factors, opts.max_cycle_length_lb, opts.num_dual_itr_lb,
         opts.num_outer_itr_dual, 1e-4, opts.verbose, opts.max_raw_triangles, opts.ring_radius, opts.pdhg_omega,
         opts.pdhg_restart_period, opts.k4_factors, opts.only_compute_lb ? 0 : opts.pdhg_decode,
-        opts.pdhg_primal_cycles, nullptr, nullptr, rama_solver_detail::band_options(opts));
+        opts.pdhg_primal_cycles, nullptr, rama_solver_detail::band_options(opts));
     std::tie(base_G, lifted_G) = extract_costs_from_union(union_G, base_G);
     // reparametrized costs of the initial dual: the guide of the original-cost proposal of fusion
     Graph<VectorType> guide_base, guide_lifted;
@@ -744,21 +744,18 @@ rama_solver(Graph<VectorType>& base_G, Graph<VectorType>& lifted_G,
             perturbed_proposals(opts.fusion_field, 1 << 20, opts.fusion_field_amp, field_proposals);
         if (opts.fusion_lp_rounds > 0)
         {
-            const bool flat = input_base_G.num_nodes() <= opts.fusion_flat_nodes;
-            Graph<VectorType> xu = create_union_graph(input_base_G, input_lifted_G), rounding_G, rounding_flat_G;
+            Graph<VectorType> xu = create_union_graph(input_base_G, input_lifted_G), rounding_G;
             // the bound of this LP solve (e.g. with band stars, which the single round of PD does not add) is a bound
             // of the problem as well
             final_lb = std::max(final_lb, pdhg_dual_solver<VectorType>(xu, input_base_G, input_lifted_G, use_cut_factors,
                 opts.max_cycle_length_lb, opts.fusion_lp_iter, opts.fusion_lp_rounds, 1e-4, opts.verbose,
                 opts.max_raw_triangles, opts.ring_radius,
                 opts.pdhg_omega, opts.pdhg_restart_period, opts.k4_factors, 0, opts.fusion_primal_cycles,
-                &rounding_G, flat ? &rounding_flat_G : nullptr, rama_solver_detail::band_options(opts)));
-            // the rounding of the LP solution and the flat rounding
-            for (const Graph<VectorType>* rg : {&rounding_G, &rounding_flat_G})
+                &rounding_G, rama_solver_detail::band_options(opts)));
+            // the rounding of the LP solution
+            if (rounding_G.num_directed_edges() > 0)
             {
-                if (rg->num_directed_edges() == 0)
-                    continue;
-                auto [xb, xl] = extract_costs_from_union(*rg, input_base_G);
+                auto [xb, xl] = extract_costs_from_union(rounding_G, input_base_G);
                 VectorType<int> lab = rama_solver_detail::contraction_loop<VectorType>(
                     xb, xl, opts, false, false, is_lifted, no_timeline, begin);
                 merge_clusters(lab);
@@ -826,23 +823,14 @@ rama_solver(Graph<VectorType>& base_G, Graph<VectorType>& lifted_G,
                 best = std::move(lab);
             }
         };
-        // "all": fuse all proposals at once; "seq": fuse the best so far with one proposal after the other
-        // (never worse than the best proposal at any step); "both": seq, then all proposals with the result
-        if (opts.fusion_mode == "all")
-            keep(fuse(proposals));
-        else
+        // fuse the best so far with one proposal after the other, in the order of their energies (never worse
+        // than the best proposal at any step)
         {
             std::vector<int> order(proposals.size());
             std::iota(order.begin(), order.end(), 0);
             std::sort(order.begin(), order.end(), [&](const int a, const int b) { return energies[a] < energies[b]; });
             for (int q = 1; q < (int)order.size(); ++q)
                 keep(fuse({best, proposals[order[q]]}));
-            if (opts.fusion_mode == "both")
-            {
-                std::vector<VectorType<int>> all = proposals;
-                all.push_back(best);
-                keep(fuse(all));
-            }
         }
         if (!field_proposals.empty())
         {

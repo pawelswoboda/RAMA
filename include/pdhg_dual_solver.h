@@ -316,7 +316,7 @@ struct pdhg_lp {
     void restart();
     double decode(const int passes);
     Graph<VectorType> reduced_cost_graph() const;   // without hidden variables
-    Graph<VectorType> rounding_cost_graph(const bool flat) const;  // costs from the primal x, without hidden variables
+    Graph<VectorType> rounding_cost_graph() const;  // costs from the primal x, without hidden variables
 };
 
 template<template<typename> class VectorType>
@@ -1647,23 +1647,18 @@ Graph<VectorType> pdhg_lp<VectorType>::reduced_cost_graph() const
 // Costs for rounding the primal x by contraction: attractive costs c are scaled by 1 - 2x (kept where the
 // LP joins, made repulsive where it cuts), repulsive costs are kept. Contraction on these costs closes the
 // contours of the LP optimum, whose cut sets often have bridges (cut paths inside one component).
-// flat: 1 - 2x for all variables, ties broken by 1e-3 c / max |c| (trusts the LP fully; the MST
-// contraction is slow on such flat costs on large graphs, use it on small ones).
 template<template<typename> class VectorType>
-Graph<VectorType> pdhg_lp<VectorType>::rounding_cost_graph(const bool flat) const
+Graph<VectorType> pdhg_lp<VectorType>::rounding_cost_graph() const
 {
     const int m = num_edges();
-    const float cmax = m > 0 ? thrust::transform_reduce(c.begin(), c.end(),
-        [] PDHG_HOST_DEVICE (const float v) { return fabsf(v); }, 0.0f, thrust::maximum<float>()) : 0.0f;
-    const float tie = cmax > 0.0f ? 1e-3f / cmax : 0.0f;
     VectorType<int> tails(m), heads(m);
     VectorType<float> costs(m);
     auto in = thrust::make_zip_iterator(thrust::make_tuple(ekey.begin(), c.begin(), x.begin()));
     auto out = thrust::make_zip_iterator(thrust::make_tuple(tails.begin(), heads.begin(), costs.begin()));
     auto end = thrust::transform_if(in, in + m, hidden.begin(), out,
-        [flat, tie] PDHG_HOST_DEVICE (const thrust::tuple<long long,float,float>& t) {
+        [] PDHG_HOST_DEVICE (const thrust::tuple<long long,float,float>& t) {
             const float cc = thrust::get<1>(t), xx = thrust::get<2>(t);
-            const float r = flat ? 1.0f - 2.0f * xx + tie * cc : (cc > 0.0f ? cc * (1.0f - 2.0f * xx) : cc);
+            const float r = cc > 0.0f ? cc * (1.0f - 2.0f * xx) : cc;
             return thrust::make_tuple(pdhg_detail::key_first(thrust::get<0>(t)), pdhg_detail::key_second(thrust::get<0>(t)), r);
         },
         [] PDHG_HOST_DEVICE (const int h) { return h == 0; });
@@ -1674,8 +1669,7 @@ Graph<VectorType> pdhg_lp<VectorType>::rounding_cost_graph(const bool flat) cons
 
 // Dual solver: G is the union graph on input and holds the reduced costs
 // (on the union graph plus triangulation chords) on output. Returns the best lower bound. If rounding_G is
-// given, it receives the rounding costs (rounding_cost_graph) of the final primal iterate, rounding_flat_G
-// the flat ones.
+// given, it receives the rounding costs (rounding_cost_graph) of the final primal iterate.
 template<template<typename> class VectorType>
 double pdhg_dual_solver(Graph<VectorType>& G,
                         const Graph<VectorType>& base_G,
@@ -1692,7 +1686,6 @@ double pdhg_dual_solver(Graph<VectorType>& G,
                         const int decode_passes = 0,
                         const int primal_cycle_len = 0,
                         Graph<VectorType>* rounding_G = nullptr,
-                        Graph<VectorType>* rounding_flat_G = nullptr,
                         const pdhg_band_options& band = pdhg_band_options())
 {
     MEASURE_CUMULATIVE_FUNCTION_EXECUTION_TIME;
@@ -1713,9 +1706,7 @@ double pdhg_dual_solver(Graph<VectorType>& G,
     if (num_iter == 0 || num_outer_itr == 0 || (max_cycle_length < 3 && !use_cut_factors))
     {
         if (rounding_G)
-            *rounding_G = lp.rounding_cost_graph(false);
-        if (rounding_flat_G)
-            *rounding_flat_G = lp.rounding_cost_graph(true);
+            *rounding_G = lp.rounding_cost_graph();
         return best_lb;
     }
 
@@ -1871,9 +1862,7 @@ double pdhg_dual_solver(Graph<VectorType>& G,
         }
     }
     if (rounding_G)
-        *rounding_G = lp.rounding_cost_graph(false);
-    if (rounding_flat_G)
-        *rounding_flat_G = lp.rounding_cost_graph(true);
+        *rounding_G = lp.rounding_cost_graph();
     G = lp.reduced_cost_graph();
     return best_lb;
 }
@@ -1881,9 +1870,9 @@ double pdhg_dual_solver(Graph<VectorType>& G,
 extern template
 double pdhg_dual_solver<thrust::host_vector>(
     Graph<thrust::host_vector>&, const Graph<thrust::host_vector>&, const Graph<thrust::host_vector>&,
-    bool, int, int, int, float, bool, long long, int, float, int, int, int, int, Graph<thrust::host_vector>*, Graph<thrust::host_vector>*, const pdhg_band_options&);
+    bool, int, int, int, float, bool, long long, int, float, int, int, int, int, Graph<thrust::host_vector>*, const pdhg_band_options&);
 
 extern template
 double pdhg_dual_solver<thrust::device_vector>(
     Graph<thrust::device_vector>&, const Graph<thrust::device_vector>&, const Graph<thrust::device_vector>&,
-    bool, int, int, int, float, bool, long long, int, float, int, int, int, int, Graph<thrust::device_vector>*, Graph<thrust::device_vector>*, const pdhg_band_options&);
+    bool, int, int, int, float, bool, long long, int, float, int, int, int, int, Graph<thrust::device_vector>*, const pdhg_band_options&);

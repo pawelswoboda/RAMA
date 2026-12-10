@@ -729,7 +729,7 @@ void test_lifted_fusion()
             }
         return h;
     };
-    auto solve = [](const RandomGraph& h, const bool fusion, const std::string& mode, const bool ls, const int field = 0) {
+    auto solve = [](const RandomGraph& h, const bool fusion, const bool ls, const int field = 0) {
         Graph<VectorType> base_G(h.num_nodes, h.tails.begin(), h.tails.end(),
                                  h.heads.begin(), h.heads.end(), h.costs.begin(), h.costs.end());
         Graph<VectorType> lifted_G(h.num_nodes, h.lifted_tails.begin(), h.lifted_tails.end(),
@@ -740,7 +740,6 @@ void test_lifted_fusion()
         if (ls)
             opts.local_search_cycles = 5;
         opts.fusion = fusion;
-        opts.fusion_mode = mode;
         opts.fusion_random = 3;
         opts.fusion_field = field;
         opts.fusion_orig = true;
@@ -753,17 +752,13 @@ void test_lifted_fusion()
         if (h.tails.empty() || h.lifted_tails.empty())
             continue;
         const double opt = brute_force_lifted_optimum(h);
-        const double pd = solve(h, false, "all", false).first;
-        for (const std::string mode : {"all", "seq", "both"})
-        {
-            auto [obj, lb] = solve(h, true, mode, false);
-            test(obj >= opt - 1e-3, "fusion: objective below the optimum");
-            test(obj <= pd + 1e-4, "fusion: worse than PD");
-            test(lb <= obj + 1e-3, "fusion: lower bound above the objective");
-        }
+        const double pd = solve(h, false, false).first;
+        const auto [seq, lb] = solve(h, true, false);
+        test(seq >= opt - 1e-3, "fusion: objective below the optimum");
+        test(seq <= pd + 1e-4, "fusion: worse than PD");
+        test(lb <= seq + 1e-3, "fusion: lower bound above the objective");
         // the chain of region-perturbed proposals is fused with the main one: never worse than without
-        const double seq = solve(h, true, "seq", false).first;
-        const double field = solve(h, true, "seq", false, 3).first;
+        const double field = solve(h, true, false, 3).first;
         test(field >= opt - 1e-3, "fusion field: objective below the optimum");
         test(field <= seq + 1e-4, "fusion field: worse than without the field chain");
     }
@@ -772,8 +767,8 @@ void test_lifted_fusion()
         RandomGraph h = without_parallel_lifted(generate_random_graph(40, 0.15, 0.2, seed));
         if (h.tails.empty() || h.lifted_tails.empty())
             continue;
-        const double pd = solve(h, false, "all", true).first;
-        test(solve(h, true, "seq", true).first <= pd + 1e-4, "fusion: worse than PD with local search");
+        const double pd = solve(h, false, true).first;
+        test(solve(h, true, true).first <= pd + 1e-4, "fusion: worse than PD with local search");
     }
 }
 

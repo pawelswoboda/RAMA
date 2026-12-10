@@ -61,12 +61,11 @@ struct multicut_solver_options {
     // Fusion (PDHG only): the decomposition of the primal-dual algorithm, that of the purely primal
     // contraction and that of contracting the rounding costs of an LP solve (fusion_lp_rounds rounds of
     // fusion_lp_iter PDHG iterations) are fused: nodes are grouped where all agree and the problem
-    // contracted by the groups is solved by the same algorithm.
-    // On problems with at most fusion_flat_nodes nodes, the flat rounding costs are contracted as well.
+    // contracted by the groups is solved by the same algorithm. The best proposal is fused with one
+    // proposal after the other (never worse than the best proposal).
     bool fusion = false;
     int fusion_lp_rounds = 5;
     int fusion_lp_iter = 200;
-    int fusion_flat_nodes = 20000;
     // primal cycles in the LP solve of fusion
     int fusion_primal_cycles = 0;
     // also fuse the decomposition of the primal-dual algorithm on the original costs (every level's dual is
@@ -80,8 +79,6 @@ struct multicut_solver_options {
     int fusion_field = 0;
     float fusion_field_amp = 0.3f;
     int fusion_field_iters = 10;
-    // how proposals are fused: all (at once), seq (best so far with one after the other), both
-    std::string fusion_mode = "all";
 
     multicut_solver_options() { }
     multicut_solver_options(const std::string& solver_type) {
@@ -221,17 +218,9 @@ struct multicut_solver_options {
             "Separation rounds of the LP solve for the rounding proposal of --fusion")
             ->check(CLI::NonNegativeNumber)
             ->group("Solver");
-        app.add_option("--fusion-flat-nodes", fusion_flat_nodes,
-            "Largest problem (nodes) on which fusion also contracts the flat LP rounding costs 1 - 2x")
-            ->check(CLI::NonNegativeNumber)
-            ->group("Solver");
         app.add_option("--fusion-primal-cycles", fusion_primal_cycles,
             "Primal cycle length in the LP solve of --fusion (0 = off)")
             ->check(CLI::NonNegativeNumber)
-            ->group("Solver");
-        app.add_option("--fusion-mode", fusion_mode,
-            "Fusion of the proposals: all (at once), seq (the best so far with one after the other), both")
-            ->check(CLI::IsMember({"all", "seq", "both"}))
             ->group("Solver");
         app.add_option("--fusion-random", fusion_random,
             "Proposals of the purely primal contraction on randomly perturbed costs for --fusion")
@@ -384,10 +373,8 @@ struct multicut_solver_options {
             ", fusion: " + std::to_string(fusion) +
             ", fusion_lp_rounds: " + std::to_string(fusion_lp_rounds) +
             ", fusion_lp_iter: " + std::to_string(fusion_lp_iter) +
-            ", fusion_flat_nodes: " + std::to_string(fusion_flat_nodes) +
             ", fusion_primal_cycles: " + std::to_string(fusion_primal_cycles) +
             ", fusion_orig: " + std::to_string(fusion_orig) +
-            ", fusion_mode: " + fusion_mode +
             ", fusion_random: " + std::to_string(fusion_random) +
             ", fusion_noise: " + std::to_string(fusion_noise) +
             ", fusion_field: " + std::to_string(fusion_field) +
