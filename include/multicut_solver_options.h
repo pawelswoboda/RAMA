@@ -40,6 +40,10 @@ struct multicut_solver_options {
     int pdhg_band_max_dist = 0;
     int pdhg_band_sparse = 0;
     int pdhg_max_rows = 60000000;
+    // lifted separator inequalities violated by the PDHG primal iterate (lifted_separators.h):
+    // 0 = off, 1 = rings up to pdhg_separator_radius, 2 = window max-flow, 3 = both
+    int pdhg_separators = 0;
+    int pdhg_separator_radius = 4;
     bool only_compute_lb = false;
     int max_time_sec = -1;
     bool dump_timeline = false;
@@ -296,6 +300,14 @@ struct multicut_solver_options {
             "PDHG: band stars over the base edges and a pseudo-random 1 / k of the other variables only (0 = all)")
             ->check(CLI::NonNegativeNumber)
             ->group("Dual solver");
+        app.add_option("--pdhg-separators", pdhg_separators,
+            "PDHG: lifted separator inequalities violated by the primal iterate (0 = off, 1 = rings, 2 = window max-flow, 3 = both)")
+            ->check(CLI::Range(0, 3))
+            ->group("Dual solver");
+        app.add_option("--pdhg-separator-radius", pdhg_separator_radius,
+            "PDHG: largest ring radius (hop distance in the base graph) of the ring separators")
+            ->check(CLI::PositiveNumber)
+            ->group("Dual solver");
         app.add_option("--pdhg-max-rows", pdhg_max_rows,
             "PDHG: no new band stars once the LP has this many rows (GPU memory: about 110 B per row at the peak)")
             ->check(CLI::PositiveNumber)
@@ -348,6 +360,8 @@ struct multicut_solver_options {
             ", pdhg_band_max_dist: " + std::to_string(pdhg_band_max_dist) +
             ", pdhg_band_sparse: " + std::to_string(pdhg_band_sparse) +
             ", pdhg_max_rows: " + std::to_string(pdhg_max_rows) +
+            ", pdhg_separators: " + std::to_string(pdhg_separators) +
+            ", pdhg_separator_radius: " + std::to_string(pdhg_separator_radius) +
             ", only_compute_lb: " + std::to_string(only_compute_lb) +
             ", max_time_sec: " + std::to_string(max_time_sec) +
             ", sanitize_graph: " + std::to_string(sanitize_graph) +

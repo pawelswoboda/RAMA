@@ -8,6 +8,7 @@
 #include "lifted_cut_constraints.h"
 #include "lifted_multicut_utils.h"
 #include "lifted_ring_factors.h"
+#include "lifted_separators.h"
 #include "time_measure_util.h"
 #include <thrust/binary_search.h>
 #include <thrust/copy.h>
@@ -256,6 +257,11 @@ struct pdhg_band_options {
     int max_band_edges = 200000;
     long long triangles = 4000000;
     int max_rows = 60000000;
+    // lifted separator inequalities violated by the primal iterate (lifted_separators.h): 0 = off, 1 = rings,
+    // 2 = window max-flow, 3 = both; largest ring radius; at most separator_max new factors per round and kind
+    int separators = 0;
+    int separator_radius = 4;
+    int separator_max = 200000;
 };
 
 template<template<typename> class VectorType>
@@ -1602,6 +1608,10 @@ double pdhg_dual_solver(Graph<VectorType>& G,
     VectorType<long long> added_rings;
     if (use_cut_factors && ring_radius > 0 && base_G.num_directed_edges() > 0)
         hop = compute_hop_pairs(base_G, ring_radius);
+    const bool separators = band.separators > 0 && lifted_G.num_directed_edges() > 0 && base_G.num_directed_edges() > 0;
+    HopPairs<VectorType> separator_hop;
+    if (separators && (band.separators & 1))
+        separator_hop = compute_hop_pairs(base_G, band.separator_radius);
 
     // without band stars the primal cycles are classified by the averaged dual of the round (with them by x)
     lp.sep_avg = primal_cycle_len > 0 && band.slack < 0;
@@ -1667,6 +1677,19 @@ double pdhg_dual_solver(Graph<VectorType>& G,
         if (lp.sep_avg && outer > 0)
             new_primal_triangles = lp.add_primal_triangles(0.25f, 2000000);
         new_rows += 3 * new_primal_triangles;
+        // lifted separator inequalities violated by the current primal iterate
+        int new_separators = 0;
+        if (separators && outer > 0)
+        {
+            const Graph<VectorType> X = lp.value_graph(lp.x);
+            if (band.separators & 1)
+                new_separators += lp.add_factor_rows(find_primal_ring_factors<VectorType>(X, separator_hop,
+                    band.separator_radius, 0.01f, band.separator_max, verbose), X, X);
+            if (band.separators & 2)
+                new_separators += lp.add_factor_rows(find_window_separator_factors<VectorType>(X, base_G, lifted_G,
+                    0.01f, band.separator_max, verbose), X, X);
+        }
+        new_rows += new_separators;
         // cycles closed by cut variables inside components of joined variables of the current x (in
         // the first round only if nothing else was found: the initial x cuts all repulsive edges)
         int new_primal = 0;
@@ -1680,7 +1703,7 @@ double pdhg_dual_solver(Graph<VectorType>& G,
             new_band = lp.add_band_stars(band, outer);
         new_rows += 2 * new_band;
         if (verbose)
-            std::cout << "pdhg outer " << outer << ": " << new_triangles << " new triangles, " << new_primal << " primal cycle triangles, " << new_primal_triangles << " primal triangles, " << new_band << " band star triangles, " << new_rows
+            std::cout << "pdhg outer " << outer << ": " << new_triangles << " new triangles, " << new_primal << " primal cycle triangles, " << new_primal_triangles << " primal triangles, " << new_band << " band star triangles, " << new_separators << " separator rows, " << new_rows
                       << " new rows, " << lp.num_rows() << " rows, " << lp.num_edges() << " variables\n";
         if (new_rows == 0)
         {

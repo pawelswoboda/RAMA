@@ -420,6 +420,8 @@ inline pdhg_band_options band_options(const multicut_solver_options& opts)
     band.max_dist = opts.pdhg_band_max_dist;
     band.sparse = opts.pdhg_band_sparse;
     band.max_rows = opts.pdhg_max_rows;
+    band.separators = opts.pdhg_separators;
+    band.separator_radius = opts.pdhg_separator_radius;
     return band;
 }
 

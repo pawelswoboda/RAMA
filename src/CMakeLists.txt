@@ -13,6 +13,7 @@ add_library(rama_cpu STATIC
     edge_contractions_cpu.cpp
     lifted_cut_constraints_cpu.cpp
     lifted_ring_factors_cpu.cpp
+    lifted_separators_cpu.cpp
     lifted_edge_contraction_cpu.cpp
     connected_components_cpu.cpp
     conflicted_cycles_cpu.cpp
@@ -32,6 +33,7 @@ if(WITH_CUDA)
         edge_contractions_gpu.cu
         lifted_cut_constraints_gpu.cu
         lifted_ring_factors_gpu.cu
+        lifted_separators_gpu.cu
         lifted_edge_contraction_gpu.cu
         connected_components_gpu.cu
         conflicted_cycles_gpu.cu
