@@ -177,7 +177,7 @@ PDHG_HOST_DEVICE inline bool sorted_contains(const long long* a, const int n, co
 // sorted keys c << 32 | w with their depths.
 template<template<typename> class VectorType>
 void band_bfs(const VectorType<int>& off, const VectorType<int>& adj, const VectorType<int>& src,
-              const VectorType<int>& target, VectorType<int>& lim, const int slack, const float ratio,
+              const VectorType<int>& target, VectorType<int>& lim, const int slack,
               VectorType<long long>& vkey, VectorType<int>& vdist)
 {
     const int k = src.size();
@@ -224,13 +224,9 @@ void band_bfs(const VectorType<int>& off, const VectorType<int>& adj, const Vect
         thrust::for_each(thrust::make_counting_iterator(0), thrust::make_counting_iterator((int)fresh.size()),
             [=] PDHG_HOST_DEVICE (const int i) {
                 const int c = (int)(fr_ptr[i] >> 32), w = (int)(fr_ptr[i] & 0xffffffffLL);
+                // the target is found once; the new limit replaces the initial one, a maximum distance for the target
                 if (t_ptr[c] == w)
-                {
-                    // slack: at least `slack`, at least ratio x the distance of the target (the target is found once;
-                    // the new limit replaces the initial one, a maximum distance for the target)
-                    const int sr = (int)(ratio * (float)(level + 1)), sl = slack > sr ? slack : sr;
-                    l_ptr[c] = level + 1 + sl;
-                }
+                    l_ptr[c] = level + 1 + slack;
             });
         VectorType<long long> mk(vkey.size() + fresh.size());
         VectorType<int> md(vkey.size() + fresh.size());
@@ -246,15 +242,14 @@ void band_bfs(const VectorType<int>& off, const VectorType<int>& adj, const Vect
 
 // Band stars (pdhg_lp::add_band_stars, off for slack < 0): per round, for at most `candidates` cut variables inside
 // components of joined variables, all cycle inequalities of the paths in a band around the shortest one; band of a
-// candidate with shortest path length D: D + max(slack, slack_ratio * D). Candidates with D > max_dist are skipped
+// candidate with shortest path length D: D + slack. Candidates with D > max_dist are skipped
 // (max_dist = 0: none), bands of more than max_band_edges edges are skipped, at most `triangles` new triangles per
 // round, none once the LP has max_rows rows. Inactive triangles with hidden chords are pruned before every round.
 // With sparse = k > 0, the bands (distances and star triangles) consist of the base edges and a pseudo-random 1 / k of
 // the other variables only: the short cycles through the left out ones are found by the usual separation.
 struct pdhg_band_options {
     int slack = -1;
-    float slack_ratio = 0.25f;
-    int candidates = 1000;
+    int candidates = 8000;
     int max_dist = 0;
     int sparse = 0;
     int max_band_edges = 200000;
@@ -982,7 +977,7 @@ int pdhg_lp<VectorType>::add_primal_cycles(const int max_len)
 
 // Band stars: for a cut variable e = uv (x >= 1/2, not hidden) whose endpoints are joined, the cycle inequalities
 // x_e <= x(P) of all joined u-v paths P in the band R = {w : d_u(w) + d_v(w) <= D + s} (hop distances in the joined
-// graph of the visible variables with x < 1/2, D = d_u(v), s = max(slack, slack_ratio * D)) at once: the star
+// graph of the visible variables with x < 1/2, D = d_u(v), s = slack) at once: the star
 // triangulation from u, star triangles (u, w, w') for every joined edge ww' in R with hidden chords uw (the chord x_uw
 // is the potential of w in the shortest path LP from u; two rows per star triangle, add_star_triangles). A single
 // cycle around a contour is satisfied by cutting one more of its edges, which moves the open boundary; the band makes
@@ -995,7 +990,6 @@ int pdhg_lp<VectorType>::add_band_stars(const pdhg_band_options& band, const int
     if (m == 0) return 0;
     const int slack = band.slack, max_cand = band.candidates, max_region = band.max_band_edges;
     const long long max_total = band.triangles;
-    const float slack_ratio = band.slack_ratio;
     const long long* ek = thrust::raw_pointer_cast(ekey.data());
     const float* x_ptr = thrust::raw_pointer_cast(x.data());
     const int* h_ptr = thrust::raw_pointer_cast(hidden.data());
@@ -1065,7 +1059,7 @@ int pdhg_lp<VectorType>::add_band_stars(const pdhg_band_options& band, const int
         }
         VectorType<long long> ukey, vkey;
         VectorType<int> udist, vdist;
-        pdhg_detail::band_bfs<VectorType>(off, jh, su, sv, lim, slack, slack_ratio, ukey, udist);
+        pdhg_detail::band_bfs<VectorType>(off, jh, su, sv, lim, slack, ukey, udist);
         // D_c = d_u(v_c) (lim[c] = D_c + slack once v_c was reached)
         VectorType<int> D(k);
         {
@@ -1091,7 +1085,7 @@ int pdhg_lp<VectorType>::add_band_stars(const pdhg_band_options& band, const int
         VectorType<int> vlim(k);
         thrust::transform(D.begin(), D.end(), lim.begin(), vlim.begin(),
             [] PDHG_HOST_DEVICE (const int d, const int l) { return d > 0 ? l : 0; });
-        pdhg_detail::band_bfs<VectorType>(off, jh, sv, none, vlim, slack, slack_ratio, vkey, vdist);
+        pdhg_detail::band_bfs<VectorType>(off, jh, sv, none, vlim, slack, vkey, vdist);
         // band nodes: in both searches, d_u + d_v <= D + slack, not the root u
         VectorType<long long> rkey(std::min(ukey.size(), vkey.size()));
         VectorType<int> rdu(rkey.size()), rdv(rkey.size());

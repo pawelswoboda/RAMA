@@ -417,12 +417,8 @@ inline pdhg_band_options band_options(const multicut_solver_options& opts)
 {
     pdhg_band_options band;
     band.slack = opts.pdhg_band_slack;
-    band.slack_ratio = opts.pdhg_band_ratio;
-    band.candidates = opts.pdhg_band_candidates;
     band.max_dist = opts.pdhg_band_max_dist;
     band.sparse = opts.pdhg_band_sparse;
-    band.max_band_edges = opts.pdhg_band_edges;
-    band.triangles = opts.pdhg_band_triangles;
     band.max_rows = opts.pdhg_max_rows;
     return band;
 }

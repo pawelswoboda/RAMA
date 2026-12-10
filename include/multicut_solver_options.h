@@ -36,16 +36,13 @@ struct multicut_solver_options {
     // this many edges closed by cut variables inside components of joined variables (0 = off).
     int pdhg_primal_cycles = 0;
     // Band stars in the PDHG lower bound (pdhg_lp::add_band_stars): all cycles
-    // around an open boundary in a band of slack max(slack, ratio * length) around the shortest one (-1 = off);
-    // candidates per round (only those whose shortest path has at most max_dist hops, 0 = any), edges per band, new
-    // triangles per round, no new bands beyond max rows.
+    // around an open boundary in a band of this slack around the shortest one (-1 = off), only for candidates
+    // whose shortest path has at most max_dist hops (0 = any), over the base edges and 1 / sparse of the other
+    // variables (0 = all), no new bands beyond max rows. Candidates per round, edges per band and new triangles
+    // per round are constants (pdhg_band_options).
     int pdhg_band_slack = -1;
-    float pdhg_band_ratio = 0.25f;
-    int pdhg_band_candidates = 1000;
     int pdhg_band_max_dist = 0;
     int pdhg_band_sparse = 0;
-    int pdhg_band_edges = 200000;
-    long long pdhg_band_triangles = 4000000;
     int pdhg_max_rows = 60000000;
     bool only_compute_lb = false;
     int max_time_sec = -1;
@@ -277,15 +274,7 @@ struct multicut_solver_options {
             ->group("Dual solver");
         app.add_option("--pdhg-band-slack", pdhg_band_slack,
             "PDHG: band stars, all cycles around an open boundary of the primal iterate in a band of this slack around "
-            "the shortest one (-1 = off)")
-            ->group("Dual solver");
-        app.add_option("--pdhg-band-ratio", pdhg_band_ratio,
-            "PDHG: band slack at least this fraction of the length of the shortest cycle")
-            ->check(CLI::NonNegativeNumber)
-            ->group("Dual solver");
-        app.add_option("--pdhg-band-candidates", pdhg_band_candidates,
-            "PDHG: band stars for at most this many cut variables per round")
-            ->check(CLI::PositiveNumber)
+            "the shortest one (-1 = off; 8 in the paper)")
             ->group("Dual solver");
         app.add_option("--pdhg-band-max-dist", pdhg_band_max_dist,
             "PDHG: band stars only for cut variables whose endpoints are joined by a path of at most this many hops "
@@ -295,14 +284,6 @@ struct multicut_solver_options {
         app.add_option("--pdhg-band-sparse", pdhg_band_sparse,
             "PDHG: band stars over the base edges and a pseudo-random 1 / k of the other variables only (0 = all)")
             ->check(CLI::NonNegativeNumber)
-            ->group("Dual solver");
-        app.add_option("--pdhg-band-edges", pdhg_band_edges,
-            "PDHG: skip bands with more edges")
-            ->check(CLI::PositiveNumber)
-            ->group("Dual solver");
-        app.add_option("--pdhg-band-triangles", pdhg_band_triangles,
-            "PDHG: at most this many new band star triangles per round")
-            ->check(CLI::PositiveNumber)
             ->group("Dual solver");
         app.add_option("--pdhg-max-rows", pdhg_max_rows,
             "PDHG: no new band stars once the LP has this many rows (GPU memory: about 110 B per row at the peak)")
@@ -354,12 +335,8 @@ struct multicut_solver_options {
             ", pdhg_decode: " + std::to_string(pdhg_decode) +
             ", pdhg_primal_cycles: " + std::to_string(pdhg_primal_cycles) +
             ", pdhg_band_slack: " + std::to_string(pdhg_band_slack) +
-            ", pdhg_band_ratio: " + std::to_string(pdhg_band_ratio) +
-            ", pdhg_band_candidates: " + std::to_string(pdhg_band_candidates) +
             ", pdhg_band_max_dist: " + std::to_string(pdhg_band_max_dist) +
             ", pdhg_band_sparse: " + std::to_string(pdhg_band_sparse) +
-            ", pdhg_band_edges: " + std::to_string(pdhg_band_edges) +
-            ", pdhg_band_triangles: " + std::to_string(pdhg_band_triangles) +
             ", pdhg_max_rows: " + std::to_string(pdhg_max_rows) +
             ", only_compute_lb: " + std::to_string(only_compute_lb) +
             ", max_time_sec: " + std::to_string(max_time_sec) +

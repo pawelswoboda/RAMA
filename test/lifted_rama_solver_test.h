@@ -662,10 +662,7 @@ void test_pdhg_dual()
             opts.pdhg_primal_cycles = 8;
             opts.pdhg_band_slack = variant == 0 ? 0 : 2;
             if (variant == 2)
-            {
                 opts.pdhg_band_max_dist = 3;
-                opts.pdhg_band_ratio = 0.0f;
-            }
             if (variant == 3)
                 opts.pdhg_band_sparse = 2;
             auto [node_mapping, lb, timeline] = rama_solver<VectorType>(base_G, lifted_G, opts);
