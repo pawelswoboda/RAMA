@@ -8,7 +8,7 @@ struct multicut_solver_options {
     // length and this many PDHG iterations per separation round for the lower bound / on the contracted graphs.
     int max_cycle_length_lb = 5;
     int num_dual_itr_lb = 40;
-    int max_cycle_length_primal = 3;
+    int max_cycle_length_primal = 4;
     int num_dual_itr_primal = 20;
     int num_outer_itr_dual = 1;
     float mean_multiplier_mm = 0.05;
