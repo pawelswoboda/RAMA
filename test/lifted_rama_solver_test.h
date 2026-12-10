@@ -722,7 +722,7 @@ void test_lifted_fusion()
             }
         return h;
     };
-    auto solve = [](const RandomGraph& h, const bool fusion, const bool ls, const int field = 0) {
+    auto solve = [](const RandomGraph& h, const bool fusion, const bool ls, const int field = 0, const int mbo = 0) {
         Graph<VectorType> base_G(h.num_nodes, h.tails.begin(), h.tails.end(),
                                  h.heads.begin(), h.heads.end(), h.costs.begin(), h.costs.end());
         Graph<VectorType> lifted_G(h.num_nodes, h.lifted_tails.begin(), h.lifted_tails.end(),
@@ -735,6 +735,7 @@ void test_lifted_fusion()
         opts.fusion = fusion;
         opts.fusion_random = 3;
         opts.fusion_field = field;
+        opts.fusion_mbo = mbo;
         opts.fusion_orig = true;
         auto [node_mapping, lb, timeline] = rama_solver<VectorType>(base_G, lifted_G, opts);
         return std::make_pair(lifted_objective<VectorType>(node_mapping, h), lb);
@@ -754,6 +755,10 @@ void test_lifted_fusion()
         const double field = solve(h, true, false, 3).first;
         test(field >= opt - 1e-3, "fusion field: objective below the optimum");
         test(field <= seq + 1e-4, "fusion field: worse than without the field chain");
+        // threshold dynamics proposals are fused with the result: never worse than without
+        const double mbo = solve(h, true, false, 0, 3).first;
+        test(mbo >= opt - 1e-3, "fusion mbo: objective below the optimum");
+        test(mbo <= seq + 1e-4, "fusion mbo: worse than without the threshold dynamics proposals");
     }
     for (unsigned seed = 0; seed < 3; ++seed)
     {

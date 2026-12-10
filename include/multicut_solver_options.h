@@ -72,6 +72,13 @@ struct multicut_solver_options {
     int fusion_field = 0;
     float fusion_field_amp = 0.3f;
     int fusion_field_iters = 10;
+    // threshold dynamics proposals: two-colourings whose domain walls follow the contours and close their gaps
+    // (fusion_mbo_rounds rounds of signed diffusion + thresholding from a random start; attractive costs c enter as
+    // cmax (c / cmax)^(1 + fusion_mbo_power)); fused together with the result, the fused problem is solved with
+    // fusion (random and field proposals on the contracted graph)
+    int fusion_mbo = 0;
+    int fusion_mbo_rounds = 10;
+    float fusion_mbo_power = 4.0f;
 
     multicut_solver_options() { }
     multicut_solver_options(const std::string& solver_type) {
@@ -236,6 +243,19 @@ struct multicut_solver_options {
             "Rounds of neighbour averaging of the field of the --fusion-field proposals (region size)")
             ->check(CLI::NonNegativeNumber)
             ->group("Solver");
+        app.add_option("--fusion-mbo", fusion_mbo,
+            "Threshold dynamics proposals for --fusion (two-colourings whose walls follow the contours and close "
+            "their gaps), fused together with the result")
+            ->check(CLI::NonNegativeNumber)
+            ->group("Solver");
+        app.add_option("--fusion-mbo-rounds", fusion_mbo_rounds,
+            "Rounds (20 diffusion steps + thresholding) of the --fusion-mbo proposals")
+            ->check(CLI::NonNegativeNumber)
+            ->group("Solver");
+        app.add_option("--fusion-mbo-power", fusion_mbo_power,
+            "Attractive costs c enter the diffusion of the --fusion-mbo proposals as cmax (c / cmax)^(1 + power)")
+            ->check(CLI::NonNegativeNumber)
+            ->group("Solver");
         app.add_flag("--fusion-orig,!--no-fusion-orig", fusion_orig,
             "Also fuse the decomposition of the primal-dual algorithm on the original costs "
             "(the dual of every level only chooses the contraction set)")
@@ -347,6 +367,9 @@ struct multicut_solver_options {
             ", fusion_field: " + std::to_string(fusion_field) +
             ", fusion_field_amp: " + std::to_string(fusion_field_amp) +
             ", fusion_field_iters: " + std::to_string(fusion_field_iters) +
+            ", fusion_mbo: " + std::to_string(fusion_mbo) +
+            ", fusion_mbo_rounds: " + std::to_string(fusion_mbo_rounds) +
+            ", fusion_mbo_power: " + std::to_string(fusion_mbo_power) +
             ", verbose: " + std::to_string(verbose) + "\n";
     }
 
