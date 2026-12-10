@@ -152,8 +152,9 @@ void validate_clustering_connectivity(
 
 // Greedy contraction loop. Repeatedly contracts base edges (matching or
 // MST) until nothing is left to contract. If
-// with_dual, the costs are reparametrized by a few dual iterations before
-// every contraction (iteration > 0; the caller does the initial dual solve).
+// with_dual, the costs are reparametrized by a few dual iterations (on cycle
+// inequalities) before every contraction (iteration > 0; the caller does the
+// initial dual solve).
 // With guide costs (guide_base0 / guide_lifted0, the reparametrized costs of
 // the initial dual), base_G / lifted_G keep the original costs: the
 // contraction set is chosen on the guide costs, the original costs are
@@ -162,8 +163,7 @@ void validate_clustering_connectivity(
 template<template<typename> class VectorType>
 VectorType<int> contraction_loop(Graph<VectorType>& base_G, Graph<VectorType>& lifted_G,
                                  const multicut_solver_options& opts,
-                                 const bool with_dual, const bool use_cut_factors,
-                                 const bool is_lifted,
+                                 const bool with_dual, const bool is_lifted,
                                  std::vector<std::vector<int>>& timeline,
                                  const std::chrono::steady_clock::time_point begin,
                                  std::vector<VectorType<int>>* levels = nullptr,
@@ -190,7 +190,10 @@ VectorType<int> contraction_loop(Graph<VectorType>& base_G, Graph<VectorType>& l
         if (iter > 0 && with_dual)
         {
             Graph<VectorType> union_G = create_union_graph(base_G, lifted_G);
-            pdhg_dual_solver<VectorType>(union_G, base_G, lifted_G, use_cut_factors,
+            // The duals of the contracted graphs separate cycles only: the lifted cut inequalities stay in
+            // the initial dual (and hence in the bound). Their search on every level takes most of the
+            // per-level time on the GPU and does not improve the decompositions.
+            pdhg_dual_solver<VectorType>(union_G, base_G, lifted_G, false,
                                          opts.max_cycle_length_primal, opts.num_dual_itr_primal, 1, 1e-4,
                                          opts.verbose, opts.max_raw_triangles,
                                          opts.ring_radius, opts.pdhg_omega,
@@ -617,7 +620,7 @@ rama_solver(Graph<VectorType>& base_G, Graph<VectorType>& lifted_G,
 
     std::vector<VectorType<int>> levels;
     VectorType<int> node_mapping = rama_solver_detail::contraction_loop<VectorType>(
-        base_G, lifted_G, opts, true, use_cut_factors, is_lifted, timeline, begin,
+        base_G, lifted_G, opts, true, is_lifted, timeline, begin,
         opts.local_search_multilevel ? &levels : nullptr);
 
     // Greedy merging of adjacent clusters on the original costs (contraction
@@ -629,7 +632,7 @@ rama_solver(Graph<VectorType>& base_G, Graph<VectorType>& lifted_G,
         merge_opts.dump_timeline = false;
         std::vector<std::vector<int>> no_timeline;
         VectorType<int> merge_mapping = rama_solver_detail::contraction_loop<VectorType>(
-            cb, cl, merge_opts, false, false, is_lifted, no_timeline, begin);
+            cb, cl, merge_opts, false, is_lifted, no_timeline, begin);
         const int num_merges = merge_mapping.empty() ? 0 : (int)merge_mapping.size() -
             (thrust::reduce(merge_mapping.begin(), merge_mapping.end(), 0, thrust::maximum<int>()) + 1);
         rama_solver_detail::map_node_labels<VectorType>(merge_mapping, labels);
@@ -685,7 +688,7 @@ rama_solver(Graph<VectorType>& base_G, Graph<VectorType>& lifted_G,
         {
             Graph<VectorType> ob = input_base_G, ol = input_lifted_G;
             VectorType<int> lab = rama_solver_detail::contraction_loop<VectorType>(
-                ob, ol, opts, true, use_cut_factors, is_lifted, no_timeline, begin, nullptr, &guide_base, &guide_lifted);
+                ob, ol, opts, true, is_lifted, no_timeline, begin, nullptr, &guide_base, &guide_lifted);
             merge_clusters(lab);
             proposals.push_back(std::move(lab));
         }
@@ -694,7 +697,7 @@ rama_solver(Graph<VectorType>& base_G, Graph<VectorType>& lifted_G,
         {
             Graph<VectorType> pb = input_base_G, pl = input_lifted_G;
             VectorType<int> lab = rama_solver_detail::contraction_loop<VectorType>(
-                pb, pl, opts, false, false, is_lifted, no_timeline, begin);
+                pb, pl, opts, false, is_lifted, no_timeline, begin);
             merge_clusters(lab);
             proposals.push_back(std::move(lab));
         }
@@ -718,14 +721,14 @@ rama_solver(Graph<VectorType>& base_G, Graph<VectorType>& lifted_G,
                     rama_solver_detail::apply_node_field<VectorType>(pl, field, field_amp);
                 }
                 VectorType<int> lab = rama_solver_detail::contraction_loop<VectorType>(
-                    pb, pl, opts, false, false, is_lifted, no_timeline, begin);
+                    pb, pl, opts, false, is_lifted, no_timeline, begin);
                 // greedy merging on the original costs (as merge_clusters, on the copies)
                 {
                     auto [cb, cl] = rama_solver_detail::contract_by_clustering<VectorType>(rb, rl, lab);
                     multicut_solver_options merge_opts = opts;
                     merge_opts.dump_timeline = false;
                     VectorType<int> merge_mapping = rama_solver_detail::contraction_loop<VectorType>(
-                        cb, cl, merge_opts, false, false, is_lifted, no_timeline, begin);
+                        cb, cl, merge_opts, false, is_lifted, no_timeline, begin);
                     rama_solver_detail::map_node_labels<VectorType>(merge_mapping, lab);
                 }
                 const int max_label = thrust::reduce(lab.begin(), lab.end(), 0, thrust::maximum<int>());
@@ -757,7 +760,7 @@ rama_solver(Graph<VectorType>& base_G, Graph<VectorType>& lifted_G,
             {
                 auto [xb, xl] = extract_costs_from_union(rounding_G, input_base_G);
                 VectorType<int> lab = rama_solver_detail::contraction_loop<VectorType>(
-                    xb, xl, opts, false, false, is_lifted, no_timeline, begin);
+                    xb, xl, opts, false, is_lifted, no_timeline, begin);
                 merge_clusters(lab);
                 proposals.push_back(std::move(lab));
             }
