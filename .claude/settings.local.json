@@ -1,0 +1,26 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(./test/graph_gpu_test:*)",
+      "Bash(./test/graph_cpu_test:*)",
+      "Bash(make:*)",
+      "Bash(cmake:*)",
+      "Bash(graph-easy:*)",
+      "Bash(git -C /home/pswoboda/repo/RAMA status)",
+      "Bash(git -C /home/pswoboda/repo/RAMA diff)",
+      "Bash(git -C /home/pswoboda/repo/RAMA log --oneline -5)",
+      "Bash(nvidia-smi:*)",
+      "Bash(ls:*)",
+      "Bash(/usr/bin/graph-easy:*)",
+      "Bash(grep:*)",
+      "WebFetch(domain:dl.acm.org)",
+      "WebSearch",
+      "WebFetch(domain:arxiv.org)",
+      "WebFetch(domain:link.springer.com)",
+      "Bash(/home/pswoboda/repo/graph/build/solve-lmp-grid-graph --help 2>&1 | head -40)",
+      "Bash(/home/pswoboda/repo/RAMA/build_gpu/src/rama_text_input_gpu --help 2>&1 | head -40)",
+      "Bash(pdflatex -interaction=nonstopmode presentation.tex 2>&1 | tail -20)",
+      "WebFetch(domain:www.mpi-inf.mpg.de)"
+    ]
+  }
+}

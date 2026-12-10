@@ -298,6 +298,13 @@ struct pdhg_lp {
     int add_factor_rows(const LiftedCutFactors<VectorType>& f, const Graph<VectorType>& base_G,
                         const Graph<VectorType>& lifted_G);
     int add_primal_cycles(const int max_len);
+    // Classification of the variables for the primal cycles: by the primal iterate (x < 1/2 joined), or, with
+    // sep_avg, by the sign of the reduced costs summed over the dual iterates of the last round (ga > 0 joined,
+    // ga < 0 cut, |ga| <= 1e-4 max |ga| neither): the reduced costs of the averaged dual, which is more central
+    // than y_best, whose zeros hide the cycles.
+    bool sep_avg = false;
+    VectorType<float> ga;
+    VectorType<float> sep_values() const;   // < 1/2 joined, >= 1/2 cut, NaN neither
     int add_band_stars(const pdhg_band_options& band, const int round);
     int prune_hidden_triangles();
     void rebuild();
@@ -362,6 +369,7 @@ void pdhg_lp<VectorType>::add_edges(VectorType<long long> new_keys, const int hi
         thrust::swap(v, nv);
     };
     remap(c); remap(x); remap(x0); remap(g);
+    if (ga.size() > 0) remap(ga);
     {
         VectorType<int> nh(merged.size(), hide);
         thrust::scatter(hidden.begin(), hidden.end(), pos.begin(), nh.begin());
@@ -621,6 +629,19 @@ int pdhg_lp<VectorType>::add_factor_rows(const LiftedCutFactors<VectorType>& f,
     return nk;
 }
 
+template<template<typename> class VectorType>
+VectorType<float> pdhg_lp<VectorType>::sep_values() const
+{
+    if (!sep_avg || ga.size() != x.size()) return x;
+    const float mx = thrust::transform_reduce(ga.begin(), ga.end(), [] PDHG_HOST_DEVICE (const float v) { return fabsf(v); },
+                                              0.0f, thrust::maximum<float>());
+    const float eps = 1e-4f * mx;
+    VectorType<float> out(ga.size());
+    thrust::transform(ga.begin(), ga.end(), out.begin(),
+        [eps] PDHG_HOST_DEVICE (const float v) -> float { return v > eps ? 0.0f : (v < -eps ? 1.0f : NAN); });
+    return out;
+}
+
 // Primal cycle separation. Rounding x at 1/2 gives the joined variables; a variable with x >= 1/2
 // whose endpoints are connected by joined variables violates the cycle inequality of the cycle it
 // closes with such a path (by 1 for integral x). At an LP optimum of the separated rows x is often
@@ -639,7 +660,8 @@ int pdhg_lp<VectorType>::add_primal_cycles(const int max_len)
     const int m = num_edges(), n = num_nodes;
     if (m == 0) return 0;
     const long long* ek = thrust::raw_pointer_cast(ekey.data());
-    const float* x_ptr = thrust::raw_pointer_cast(x.data());
+    const VectorType<float> xs = sep_values();
+    const float* x_ptr = thrust::raw_pointer_cast(xs.data());
     // joined variables in both directions, sorted by tail
     VectorType<int> jidx(m);
     auto jend = thrust::copy_if(thrust::make_counting_iterator(0), thrust::make_counting_iterator(m), jidx.begin(),
@@ -1171,6 +1193,7 @@ int pdhg_lp<VectorType>::prune_hidden_triangles()
             thrust::transform(ent_edge.begin(), ent_edge.end(), ent_edge.begin(),
                 [=] PDHG_HOST_DEVICE (const int q) { return q >= 0 ? vn_ptr[q] : ~vn_ptr[~q]; });
             compact(c); compact(x); compact(x0); compact(g); compact(hidden);
+            if (ga.size() > 0) compact(ga);
             thrust::swap(ekey, nkey);
         }
     }
@@ -1530,6 +1553,8 @@ double pdhg_dual_solver(Graph<VectorType>& G,
     if (use_cut_factors && ring_radius > 0 && base_G.num_directed_edges() > 0)
         hop = compute_hop_pairs(base_G, ring_radius);
 
+    // without band stars the primal cycles are classified by the averaged dual of the round (with them by x)
+    lp.sep_avg = primal_cycle_len > 0 && band.slack < 0;
     // y_best changes counted, to skip the separation on reduced costs it was already done for
     int y_version = 0, separated_version = -1, empty_rounds = 0;
     for (int outer = 0; outer < num_outer_itr; ++outer)
@@ -1619,9 +1644,13 @@ double pdhg_dual_solver(Graph<VectorType>& G,
         lp.restart();
         const auto t_iter = std::chrono::steady_clock::now();
         int since_restart = 0, last_snapshot = -1000;
+        if (lp.sep_avg)
+            lp.ga = VectorType<float>(lp.num_edges(), 0.0f);
         for (int it = 0; it < num_iter; ++it)
         {
             const double lb = lp.iterate(since_restart);
+            if (lp.sep_avg)
+                thrust::transform(lp.ga.begin(), lp.ga.end(), lp.g.begin(), lp.ga.begin(), thrust::plus<float>());
             ++since_restart;
             // the bound belongs to the y before the step; keep a copy of an improving y at most every
             // 25 iterations (copying y every iteration costs as much as a matrix-vector product)

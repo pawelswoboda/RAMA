@@ -1,0 +1,18 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(./test/graph_gpu_test:*)",
+      "Bash(./test/graph_cpu_test:*)",
+      "Bash(make:*)",
+      "Bash(cmake:*)",
+      "Bash(graph-easy:*)",
+      "Bash(git -C /home/pswoboda/repo/RAMA status)",
+      "Bash(git -C /home/pswoboda/repo/RAMA diff)",
+      "Bash(git -C /home/pswoboda/repo/RAMA log --oneline -5)",
+      "Bash(nvidia-smi:*)",
+      "Bash(ls:*)",
+      "Bash(/usr/bin/graph-easy:*)",
+      "Bash(grep:*)"
+    ]
+  }
+}
