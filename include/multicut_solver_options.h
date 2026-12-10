@@ -377,7 +377,9 @@ private:
         }
         else if (solver_type == "D")
         {
-            max_cycle_length_lb = 5;
+            // quadrangles: the pentagon search takes half of the time and does not tighten the bound on lifted
+            // instances (plain multicut: 0.08%)
+            max_cycle_length_lb = 4;
             num_dual_itr_lb = 200;
             num_outer_itr_dual = 5;
             only_compute_lb = true;
