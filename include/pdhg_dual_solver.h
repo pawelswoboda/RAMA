@@ -1702,7 +1702,10 @@ double pdhg_dual_solver(Graph<VectorType>& G,
         int since_restart = 0;
         if (lp.sep_avg)
             lp.ga = VectorType<float>(lp.num_edges(), 0.0f);
-        for (int it = 0; it < num_iter; ++it)
+        // No separation follows the last round of a bound computation: it runs twice as long (the earlier rounds must
+        // not: a more converged dual has more zero reduced costs, and the separation finds fewer rows).
+        const int round_iter = (num_outer_itr > 1 && outer == num_outer_itr - 1 && !rounding_G) ? 2 * num_iter : num_iter;
+        for (int it = 0; it < round_iter; ++it)
         {
             // the bound is checked every 10th iteration (on BSDS the best bound of a round is that of its last
             // iterate; near convergence the iterates oscillate)
@@ -1731,7 +1734,7 @@ double pdhg_dual_solver(Graph<VectorType>& G,
                       << thrust::count_if(lp.y_best.begin(), lp.y_best.end(), [] PDHG_HOST_DEVICE (const float v) { return v > 0.0f; })
                       << ", separation "
                       << std::chrono::duration_cast<std::chrono::milliseconds>(t_iter - t_sep).count() << " ms, "
-                      << num_iter << " iterations "
+                      << round_iter << " iterations "
                       << std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t_iter).count()
                       << " ms\n";
     }
