@@ -47,7 +47,8 @@ using ring_detail::pair_key;
 using ring_detail::find_key;
 
 constexpr int max_radius_limit = 8;
-constexpr int max_spokes = 64;   // fractional spokes considered per hub
+constexpr int max_spokes = 64;    // fractional spokes considered per hub
+constexpr int max_per_hub = 32;   // rows per hub and call
 
 RING_HOST_DEVICE inline long long sorted_key(const int a, const int b) { return a < b ? pair_key(a, b) : pair_key(b, a); }
 
@@ -78,7 +79,8 @@ RING_HOST_DEVICE inline int hop_distance(const tables& d, const int w, const int
     return pos >= 0 ? d.hd[pos] : d.R + 1;
 }
 
-// Pair (i, j) of spokes (positions in fs) of one hub: left side, smallest hop distance; false if the rim pair is missing.
+// Left side of the pair (i, j) of spokes (positions in fs) of one hub and its smallest hop distance; false if the rim
+// pair is missing.
 RING_HOST_DEVICE inline bool pair_lhs(const tables& d, const int i, const int j, float& lhs, int& D)
 {
     const int e1 = d.fs[i], e2 = d.fs[j], w = d.xt[e1];
@@ -101,6 +103,40 @@ RING_HOST_DEVICE inline float triple_violation(const tables& d, const int i, con
     const float lhs = lhs2 + (1.0f - d.x[e3]) - (1.0f - d.x[r1]) - (1.0f - d.x[r2]);
     const int D3 = hop_distance(d, w, d.xh[e3]);
     return lhs - hub_bound(d, w, D3 < D2 ? D3 : D2, rho);
+}
+
+// A violated inequality: spokes i, j, k (positions in fs; k = -1: two rim nodes), radius of the layer (0: none).
+struct candidate {
+    float violation;
+    int i, j, k, rho;
+};
+
+// The (at most max_per_hub) most violated candidates of hub w, written to out if given. Returns their number.
+RING_HOST_DEVICE inline int hub_candidates(const tables& d, const int w, const int max_rim, const float min_violation,
+                                           candidate* out)
+{
+    const int f0 = d.foff[w], f1 = d.foff[w + 1] - f0 < max_spokes ? d.foff[w + 1] : f0 + max_spokes;
+    int n = 0;
+    auto add = [&](const candidate c) {
+        if (n < max_per_hub) { if (out) out[n] = c; ++n; return; }
+        if (!out) return;
+        int worst = 0;
+        for (int q = 1; q < max_per_hub; ++q) if (out[q].violation < out[worst].violation) worst = q;
+        if (c.violation > out[worst].violation) out[worst] = c;
+    };
+    for (int i = f0; i < f1; ++i)
+        for (int j = i + 1; j < f1; ++j) {
+            float lhs; int D, rho;
+            if (!pair_lhs(d, i, j, lhs, D)) continue;
+            // without a layer the pair is a triangle inequality
+            const float bound = hub_bound(d, w, D, rho);
+            if (rho > 0 && lhs - bound >= min_violation) add({lhs - bound, i, j, -1, rho});
+            for (int k = j + 1; max_rim >= 3 && k < f1; ++k) {
+                const float v = triple_violation(d, i, j, k, lhs, D, rho);
+                if (v >= min_violation) add({v, i, j, k, rho});
+            }
+        }
+    return n;
 }
 
 } // namespace two_partition_detail
@@ -195,96 +231,27 @@ LpRows<VectorType> find_lifted_two_partition_rows(const Graph<VectorType>& X,
         d.ring_min = rm; d.ring_rho = rr;
     }
 
-    // all pairs (i < j) of fractional spokes of every hub
-    VectorType<int> poff(n + 1, 0);
-    {
-        const int* fo = d.foff;
-        thrust::transform(thrust::make_counting_iterator(0), thrust::make_counting_iterator(n), poff.begin(),
-            [fo] RING_HOST_DEVICE (int w) {
-                const int f = fo[w + 1] - fo[w] < max_spokes ? fo[w + 1] - fo[w] : max_spokes;
-                return f * (f - 1) / 2;
-            });
-        thrust::exclusive_scan(poff.begin(), poff.end(), poff.begin());
-    }
-    const int np = poff[n];
-    if (np == 0) return rows;
-    VectorType<int> pi(np), pj(np);
-    {
-        const int* fo = d.foff;
-        const int* po = thrust::raw_pointer_cast(poff.data());
-        int* pi_ptr = thrust::raw_pointer_cast(pi.data());
-        int* pj_ptr = thrust::raw_pointer_cast(pj.data());
-        thrust::for_each(thrust::make_counting_iterator(0), thrust::make_counting_iterator(n),
-            [fo, po, pi_ptr, pj_ptr] RING_HOST_DEVICE (int w) {
-                const int f = fo[w + 1] - fo[w] < max_spokes ? fo[w + 1] - fo[w] : max_spokes;
-                int o = po[w];
-                for (int i = 0; i < f; ++i)
-                    for (int j = i + 1; j < f; ++j, ++o) { pi_ptr[o] = fo[w] + i; pj_ptr[o] = fo[w] + j; }
-            });
-    }
-    // per pair: its own violation (only with a layer: without one it is a triangle inequality), its radius, and
-    // the number of violated triples (i, j, k), k > j
-    VectorType<float> pviol(np);
-    VectorType<int> prho(np), pcnt(np + 1, 0);
+    // the most violated candidates of every hub: count, then write
+    VectorType<int> coff(n + 1, 0);
     {
         const tables t = d;
-        const int* pi_ptr = thrust::raw_pointer_cast(pi.data());
-        const int* pj_ptr = thrust::raw_pointer_cast(pj.data());
-        thrust::transform(thrust::make_counting_iterator(0), thrust::make_counting_iterator(np),
-            thrust::make_zip_iterator(thrust::make_tuple(pviol.begin(), prho.begin(), pcnt.begin())),
-            [=] RING_HOST_DEVICE (int q) {
-                const int i = pi_ptr[q], j = pj_ptr[q], w = t.xt[t.fs[i]];
-                float lhs; int D, rho = 0, cnt = 0;
-                if (!pair_lhs(t, i, j, lhs, D)) return thrust::make_tuple(-1.0f, 0, 0);
-                const float bound = hub_bound(t, w, D, rho);
-                const float viol = rho > 0 ? lhs - bound : -1.0f;
-                if (max_rim >= 3) {
-                    const int f = t.foff[w + 1] - t.foff[w] < max_spokes ? t.foff[w + 1] - t.foff[w] : max_spokes;
-                    int rho3;
-                    for (int k = j + 1; k < t.foff[w] + f; ++k)
-                        cnt += triple_violation(t, i, j, k, lhs, D, rho3) >= min_violation;
-                }
-                return thrust::make_tuple(viol, rho, cnt);
-            });
-        thrust::exclusive_scan(pcnt.begin(), pcnt.end(), pcnt.begin());
+        thrust::transform(thrust::make_counting_iterator(0), thrust::make_counting_iterator(n), coff.begin(),
+            [=] RING_HOST_DEVICE (int w) { return hub_candidates(t, w, max_rim, min_violation, nullptr); });
+        thrust::exclusive_scan(coff.begin(), coff.end(), coff.begin());
     }
-    const int n3 = pcnt[np];
-    const float* pv_ptr = thrust::raw_pointer_cast(pviol.data());
-    const int n2 = thrust::count_if(pviol.begin(), pviol.end(), [min_violation] RING_HOST_DEVICE (float v) { return v >= min_violation; });
-    const int nc = n2 + n3;
+    const int nc = coff[n];
     if (verbose)
-        std::cout << "lifted 2-partitions: " << nfs / 2 << " fractional pairs, " << np << " spoke pairs, " << n2
-                  << " violated with |T| = 2, " << n3 << " with |T| = 3\n";
+        std::cout << "lifted 2-partitions: " << nfs / 2 << " fractional pairs, " << nc << " violated candidates\n";
     if (nc == 0) return rows;
-    // candidates: spokes i, j, k (k = -1: pair), radius of the layer (0: none), violation
-    VectorType<int> ci(nc), cj(nc), ck(nc, -1), crho(nc);
+    VectorType<candidate> cand(nc);
     VectorType<float> cviol(nc);
     {
-        auto in = thrust::make_zip_iterator(thrust::make_tuple(pi.begin(), pj.begin(), prho.begin(), pviol.begin()));
-        auto out = thrust::make_zip_iterator(thrust::make_tuple(ci.begin(), cj.begin(), crho.begin(), cviol.begin()));
-        thrust::copy_if(in, in + np, pviol.begin(), out, [min_violation] RING_HOST_DEVICE (float v) { return v >= min_violation; });
         const tables t = d;
-        const int* pi_ptr = thrust::raw_pointer_cast(pi.data());
-        const int* pj_ptr = thrust::raw_pointer_cast(pj.data());
-        const int* pc_ptr = thrust::raw_pointer_cast(pcnt.data());
-        int* ci_ptr = thrust::raw_pointer_cast(ci.data()) + n2;
-        int* cj_ptr = thrust::raw_pointer_cast(cj.data()) + n2;
-        int* ck_ptr = thrust::raw_pointer_cast(ck.data()) + n2;
-        int* cr_ptr = thrust::raw_pointer_cast(crho.data()) + n2;
-        float* cv_ptr = thrust::raw_pointer_cast(cviol.data()) + n2;
-        thrust::for_each(thrust::make_counting_iterator(0), thrust::make_counting_iterator(np),
-            [=] RING_HOST_DEVICE (int q) {
-                if (pc_ptr[q + 1] == pc_ptr[q]) return;
-                const int i = pi_ptr[q], j = pj_ptr[q], w = t.xt[t.fs[i]];
-                float lhs; int D, rho;
-                pair_lhs(t, i, j, lhs, D);
-                const int f = t.foff[w + 1] - t.foff[w] < max_spokes ? t.foff[w + 1] - t.foff[w] : max_spokes;
-                int o = pc_ptr[q];
-                for (int k = j + 1; k < t.foff[w] + f; ++k) {
-                    const float v = triple_violation(t, i, j, k, lhs, D, rho);
-                    if (v >= min_violation) { ci_ptr[o] = i; cj_ptr[o] = j; ck_ptr[o] = k; cr_ptr[o] = rho; cv_ptr[o] = v; ++o; }
-                }
-            });
+        const int* co = thrust::raw_pointer_cast(coff.data());
+        candidate* c_ptr = thrust::raw_pointer_cast(cand.data());
+        thrust::for_each(thrust::make_counting_iterator(0), thrust::make_counting_iterator(n),
+            [=] RING_HOST_DEVICE (int w) { if (co[w + 1] > co[w]) hub_candidates(t, w, max_rim, min_violation, c_ptr + co[w]); });
+        thrust::transform(cand.begin(), cand.end(), cviol.begin(), [] RING_HOST_DEVICE (const candidate& c) { return c.violation; });
     }
     // most violated first
     VectorType<int> sel(nc);
@@ -295,19 +262,17 @@ LpRows<VectorType> find_lifted_two_partition_rows(const Graph<VectorType>& X,
     rows.sizes.resize(nr);
     rows.rhs.resize(nr);
     VectorType<int> roff(nr + 1, 0);
-    const int* ci_ptr = thrust::raw_pointer_cast(ci.data());
-    const int* cj_ptr = thrust::raw_pointer_cast(cj.data());
-    const int* ck_ptr = thrust::raw_pointer_cast(ck.data());
-    const int* cr_ptr = thrust::raw_pointer_cast(crho.data());
+    const candidate* c_ptr = thrust::raw_pointer_cast(cand.data());
     const int* rs_ptr = thrust::raw_pointer_cast(ring_size.data());
     const int* sel_ptr = thrust::raw_pointer_cast(sel.data());
     const tables t = d;
     thrust::transform(sel.begin(), sel.end(), thrust::make_zip_iterator(thrust::make_tuple(rows.sizes.begin(), rows.rhs.begin())),
-        [=] RING_HOST_DEVICE (int c) {
-            const int k = ck_ptr[c] >= 0 ? 3 : 2, w = t.xt[t.fs[ci_ptr[c]]];
-            const int ring = cr_ptr[c] > 0 ? rs_ptr[(long long)w * t.R + cr_ptr[c] - 1] : 0;
+        [=] RING_HOST_DEVICE (int q) {
+            const candidate c = c_ptr[q];
+            const int k = c.k >= 0 ? 3 : 2, w = t.xt[t.fs[c.i]];
+            const int ring = c.rho > 0 ? rs_ptr[(long long)w * t.R + c.rho - 1] : 0;
             // sum_rim x - sum_spokes x + sum_layer x <= |layer| - k + k (k - 1) / 2 (without a layer: 1 instead of |layer|)
-            return thrust::make_tuple(k + k * (k - 1) / 2 + ring, (float)((cr_ptr[c] > 0 ? ring : 1) - k + k * (k - 1) / 2));
+            return thrust::make_tuple(k + k * (k - 1) / 2 + ring, (float)((c.rho > 0 ? ring : 1) - k + k * (k - 1) / 2));
         });
     thrust::copy(rows.sizes.begin(), rows.sizes.end(), roff.begin());
     roff[nr] = 0;
@@ -321,21 +286,21 @@ LpRows<VectorType> find_lifted_two_partition_rows(const Graph<VectorType>& X,
         float* coef = thrust::raw_pointer_cast(rows.coefs.data());
         thrust::for_each(thrust::make_counting_iterator(0), thrust::make_counting_iterator(nr),
             [=] RING_HOST_DEVICE (int r) {
-                const int c = sel_ptr[r];
-                const int k = ck_ptr[c] >= 0 ? 3 : 2;
-                const int e[3] = {t.fs[ci_ptr[c]], t.fs[cj_ptr[c]], k == 3 ? t.fs[ck_ptr[c]] : -1};
+                const candidate c = c_ptr[sel_ptr[r]];
+                const int k = c.k >= 0 ? 3 : 2;
+                const int e[3] = {t.fs[c.i], t.fs[c.j], k == 3 ? t.fs[c.k] : -1};
                 const int w = t.xt[e[0]];
                 int o = ro[r];
                 for (int a = 0; a < k; ++a) {
                     key[o] = sorted_key(w, t.xh[e[a]]); coef[o++] = -1.0f;
                     for (int b = a + 1; b < k; ++b) { key[o] = sorted_key(t.xh[e[a]], t.xh[e[b]]); coef[o++] = 1.0f; }
                 }
-                if (cr_ptr[c] == 0) return;
+                if (c.rho == 0) return;
                 int lo = 0, hi = t.P;
                 const long long key0 = pair_key(w, 0);
                 while (lo < hi) { const int mid = (lo + hi) / 2; if (t.hk[mid] < key0) lo = mid + 1; else hi = mid; }
                 for (int i = lo; i < t.P && (int)(t.hk[i] >> 32) == w; ++i)
-                    if (t.hd[i] == cr_ptr[c]) { key[o] = sorted_key(w, (int)(t.hk[i] & 0xffffffffLL)); coef[o++] = 1.0f; }
+                    if (t.hd[i] == c.rho) { key[o] = sorted_key(w, (int)(t.hk[i] & 0xffffffffLL)); coef[o++] = 1.0f; }
             });
     }
     return rows;

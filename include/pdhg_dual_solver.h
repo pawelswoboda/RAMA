@@ -1743,10 +1743,11 @@ double pdhg_dual_solver(Graph<VectorType>& G,
         new_rows += new_separators;
         // lifted 2-partition inequalities violated by the current primal iterate
         int new_two_partitions = 0;
+        // (at most 8 rows per variable and round: many of the violated ones share their spokes)
         if (band.two_partitions > 0 && outer > 0)
             new_two_partitions = lp.add_unique_rows(find_lifted_two_partition_rows<VectorType>(lp.value_graph(lp.x),
                 two_partition_rings ? &separator_hop : nullptr, band.separator_radius, band.two_partitions, 0.05f, 0.02f,
-                band.separator_max, verbose));
+                std::min((long long)band.separator_max, 8LL * lp.num_edges()), verbose));
         new_rows += new_two_partitions;
         // cycles closed by cut variables inside components of joined variables of the current x (in
         // the first round only if nothing else was found: the initial x cuts all repulsive edges)
