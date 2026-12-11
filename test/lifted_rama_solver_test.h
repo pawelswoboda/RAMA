@@ -596,6 +596,53 @@ void test_lifted_separators()
 }
 
 template<template<typename> class VectorType>
+void test_lifted_two_partitions()
+{
+    // Lifted 2-partition inequalities must keep the bound valid (lb <= optimum) and not loosen it, alone and with
+    // the separators.
+    for (unsigned seed = 0; seed < 8; ++seed)
+    {
+        RandomGraph g = generate_random_graph(8, 0.35, 0.6, seed + 100);
+        std::set<std::pair<int,int>> base_edges;
+        for (size_t e = 0; e < g.tails.size(); ++e)
+            base_edges.insert({g.tails[e], g.heads[e]});
+        RandomGraph h = g;
+        h.lifted_tails.clear(); h.lifted_heads.clear(); h.lifted_costs.clear();
+        for (size_t e = 0; e < g.lifted_tails.size(); ++e)
+            if (!base_edges.count({g.lifted_tails[e], g.lifted_heads[e]}))
+            {
+                h.lifted_tails.push_back(g.lifted_tails[e]);
+                h.lifted_heads.push_back(g.lifted_heads[e]);
+                h.lifted_costs.push_back(g.lifted_costs[e]);
+            }
+        if (h.tails.empty() || h.lifted_tails.empty())
+            continue;
+        const double opt = brute_force_lifted_optimum(h);
+
+        double lb_plain = 0.0;
+        for (const auto [separators, two_partitions] : {std::pair<int,int>{0, 0}, {0, 2}, {0, 3}, {3, 3}})
+        {
+            Graph<VectorType> base_G(h.num_nodes, h.tails.begin(), h.tails.end(),
+                                     h.heads.begin(), h.heads.end(), h.costs.begin(), h.costs.end());
+            Graph<VectorType> lifted_G(h.num_nodes, h.lifted_tails.begin(), h.lifted_tails.end(),
+                                       h.lifted_heads.begin(), h.lifted_heads.end(),
+                                       h.lifted_costs.begin(), h.lifted_costs.end());
+            multicut_solver_options opts("D");
+            opts.verbose = false;
+            opts.pdhg_separators = separators;
+            opts.pdhg_separator_radius = 3;
+            opts.pdhg_two_partitions = two_partitions;
+            auto [node_mapping, lb, timeline] = rama_solver<VectorType>(base_G, lifted_G, opts);
+            test(lb <= opt + 1e-3, "2-partitions: lower bound must not exceed the optimum");
+            if (two_partitions == 0)
+                lb_plain = lb;
+            else
+                test(lb >= lb_plain - 1e-2 * (1.0 + std::abs(lb_plain)), "2-partitions: bound looser than without them");
+        }
+    }
+}
+
+template<template<typename> class VectorType>
 void test_pdhg_dual()
 {
     // The PDHG lower bound must be valid (lb <= optimum <= obj), with and without
@@ -787,6 +834,9 @@ void run_all_lifted_rama_solver_tests()
 
     test_lifted_separators<VectorType>();
     std::cout << "test_lifted_separators passed\n";
+
+    test_lifted_two_partitions<VectorType>();
+    std::cout << "test_lifted_two_partitions passed\n";
 
     test_pdhg_dual<VectorType>();
     std::cout << "test_pdhg_dual passed\n";

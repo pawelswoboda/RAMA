@@ -42,6 +42,9 @@ struct multicut_solver_options {
     // 0 = off, 1 = rings up to pdhg_separator_radius, 2 = window max-flow, 3 = both
     int pdhg_separators = 0;
     int pdhg_separator_radius = 4;
+    // lifted 2-partition inequalities violated by the PDHG primal iterate (lifted_two_partitions.h):
+    // 0 = off, 2 = hubs with two rim nodes, 3 = and with three (the K4 inequalities and their lifted form)
+    int pdhg_two_partitions = 0;
     bool only_compute_lb = false;
     int max_time_sec = -1;
     // dump_timeline and sanitize_graph are for the Python interface only (the CLI does not output the timeline and
@@ -269,8 +272,14 @@ struct multicut_solver_options {
             "PDHG: lifted separator inequalities violated by the primal iterate (0 = off, 1 = rings, 2 = window max-flow, 3 = both)")
             ->check(CLI::Range(0, 3))
             ->group("Dual solver");
+        app.add_option("--pdhg-two-partitions", pdhg_two_partitions,
+            "PDHG: lifted 2-partition inequalities violated by the primal iterate (0 = off, 2 = hubs with two rim nodes, "
+            "3 = and with three: the K4 inequalities and their lifted form)")
+            ->check(CLI::IsMember({0, 2, 3}))
+            ->group("Dual solver");
         app.add_option("--pdhg-separator-radius", pdhg_separator_radius,
-            "PDHG: largest ring radius (hop distance in the base graph) of the ring separators")
+            "PDHG: largest ring radius (hop distance in the base graph) of the ring separators and of the layers of the "
+            "lifted 2-partition inequalities")
             ->check(CLI::PositiveNumber)
             ->group("Dual solver");
         app.add_option("--pdhg-max-rows", pdhg_max_rows,
@@ -323,6 +332,7 @@ struct multicut_solver_options {
             ", pdhg_max_rows: " + std::to_string(pdhg_max_rows) +
             ", pdhg_separators: " + std::to_string(pdhg_separators) +
             ", pdhg_separator_radius: " + std::to_string(pdhg_separator_radius) +
+            ", pdhg_two_partitions: " + std::to_string(pdhg_two_partitions) +
             ", only_compute_lb: " + std::to_string(only_compute_lb) +
             ", max_time_sec: " + std::to_string(max_time_sec) +
             ", sanitize_graph: " + std::to_string(sanitize_graph) +

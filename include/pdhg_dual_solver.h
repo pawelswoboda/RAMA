@@ -9,6 +9,7 @@
 #include "lifted_multicut_utils.h"
 #include "lifted_ring_factors.h"
 #include "lifted_separators.h"
+#include "lifted_two_partitions.h"
 #include "time_measure_util.h"
 #include <thrust/binary_search.h>
 #include <thrust/copy.h>
@@ -262,6 +263,9 @@ struct pdhg_band_options {
     int separators = 0;
     int separator_radius = 4;
     int separator_max = 200000;
+    // lifted 2-partition inequalities violated by the primal iterate (lifted_two_partitions.h): 0 = off, 2 = hubs
+    // with two rim nodes, 3 = and with three (K4); layers up to separator_radius, at most separator_max rows per round
+    int two_partitions = 0;
 };
 
 template<template<typename> class VectorType>
@@ -305,6 +309,8 @@ struct pdhg_lp {
     int add_star_triangles(VectorType<int>& u, VectorType<int>& w, VectorType<int>& w2);
     int add_factor_rows(const LiftedCutFactors<VectorType>& f, const Graph<VectorType>& base_G,
                         const Graph<VectorType>& lifted_G);
+    VectorType<int> keep_new_rows(const VectorType<unsigned long long>& h);
+    int add_unique_rows(const LpRows<VectorType>& rows);
     int add_primal_cycles(const int max_len);
     int add_primal_triangles(const float margin, const long long max_triangles);
     // Classification of the variables for the primal cycles: by the primal iterate (x < 1/2 joined), or, with
@@ -568,28 +574,9 @@ int pdhg_lp<VectorType>::add_factor_rows(const LiftedCutFactors<VectorType>& f,
                 s += pdhg_detail::mix64((unsigned long long)pdhg_detail::edge_key(bt[bi_ptr[p]], bh[bi_ptr[p]]));
             return s;
         });
-    VectorType<int> kq(nl);   // kept rows (lifted entries), ascending
-    int nk = 0;
-    {
-        VectorType<unsigned long long> hs(h);
-        VectorType<int> idx(nl);
-        thrust::sequence(idx.begin(), idx.end());
-        thrust::stable_sort_by_key(hs.begin(), hs.end(), idx.begin());
-        auto uend = thrust::unique_by_key(hs.begin(), hs.end(), idx.begin());
-        const int nu = std::distance(hs.begin(), uend.first);
-        VectorType<int> fresh(nu);
-        thrust::binary_search(cf_hash.begin(), cf_hash.end(), hs.begin(), hs.begin() + nu, fresh.begin());
-        auto first = thrust::make_zip_iterator(thrust::make_tuple(hs.begin(), idx.begin()));
-        auto last = thrust::remove_if(first, first + nu, fresh.begin(), [] PDHG_HOST_DEVICE (const int present) { return present != 0; });
-        nk = std::distance(first, last);
-        if (nk == 0) return 0;
-        VectorType<unsigned long long> merged(cf_hash.size() + nk);
-        thrust::merge(cf_hash.begin(), cf_hash.end(), hs.begin(), hs.begin() + nk, merged.begin());
-        thrust::swap(cf_hash, merged);
-        thrust::copy(idx.begin(), idx.begin() + nk, kq.begin());
-        kq.resize(nk);
-        thrust::sort(kq.begin(), kq.end());
-    }
+    const VectorType<int> kq = keep_new_rows(h);   // kept rows (lifted entries), ascending
+    const int nk = kq.size();
+    if (nk == 0) return 0;
     const int* kq_ptr = thrust::raw_pointer_cast(kq.data());
     VectorType<int> sizes(nk), offs(nk);
     thrust::transform(kq.begin(), kq.end(), sizes.begin(),
@@ -636,6 +623,80 @@ int pdhg_lp<VectorType>::add_factor_rows(const LiftedCutFactors<VectorType>& f,
         cf_row_begin.resize(old_f + nf);
         cf_row_end.resize(old_f + nf);
     }
+    return nk;
+}
+
+// Indices (ascending) of the rows with hashes h that are not present yet (cf_hash; one of several equal ones);
+// their hashes are added to cf_hash.
+template<template<typename> class VectorType>
+VectorType<int> pdhg_lp<VectorType>::keep_new_rows(const VectorType<unsigned long long>& h)
+{
+    const int nl = h.size();
+    VectorType<unsigned long long> hs(h);
+    VectorType<int> idx(nl);
+    thrust::sequence(idx.begin(), idx.end());
+    thrust::stable_sort_by_key(hs.begin(), hs.end(), idx.begin());
+    auto uend = thrust::unique_by_key(hs.begin(), hs.end(), idx.begin());
+    const int nu = std::distance(hs.begin(), uend.first);
+    VectorType<int> fresh(nu);
+    thrust::binary_search(cf_hash.begin(), cf_hash.end(), hs.begin(), hs.begin() + nu, fresh.begin());
+    auto first = thrust::make_zip_iterator(thrust::make_tuple(hs.begin(), idx.begin()));
+    auto last = thrust::remove_if(first, first + nu, fresh.begin(), [] PDHG_HOST_DEVICE (const int present) { return present != 0; });
+    const int nk = std::distance(first, last);
+    if (nk == 0) return VectorType<int>();
+    VectorType<unsigned long long> merged(cf_hash.size() + nk);
+    thrust::merge(cf_hash.begin(), cf_hash.end(), hs.begin(), hs.begin() + nk, merged.begin());
+    thrust::swap(cf_hash, merged);
+    idx.resize(nk);
+    thrust::sort(idx.begin(), idx.end());
+    return idx;
+}
+
+// Adds the rows that are not present yet (by a hash of their entries). Returns the number of new rows.
+template<template<typename> class VectorType>
+int pdhg_lp<VectorType>::add_unique_rows(const LpRows<VectorType>& rows)
+{
+    const int nr = rows.sizes.size();
+    if (nr == 0) return 0;
+    VectorType<int> off(nr + 1, 0);
+    thrust::copy(rows.sizes.begin(), rows.sizes.end(), off.begin());
+    thrust::exclusive_scan(off.begin(), off.end(), off.begin());
+    const int* of_ptr = thrust::raw_pointer_cast(off.data());
+    const long long* k_ptr = thrust::raw_pointer_cast(rows.keys.data());
+    const float* c_ptr = thrust::raw_pointer_cast(rows.coefs.data());
+    VectorType<unsigned long long> h(nr);
+    thrust::transform(thrust::make_counting_iterator(0), thrust::make_counting_iterator(nr), h.begin(),
+        [=] PDHG_HOST_DEVICE (const int r) {
+            unsigned long long s = 0x2545f4914f6cdd1dULL;
+            for (int q = of_ptr[r]; q < of_ptr[r + 1]; ++q)
+                s += pdhg_detail::mix64(2ULL * (unsigned long long)k_ptr[q] + (c_ptr[q] > 0.0f ? 1ULL : 0ULL));
+            return s;
+        });
+    const VectorType<int> kept = keep_new_rows(h);
+    const int nk = kept.size();
+    if (nk == 0) return 0;
+    VectorType<int> sizes(nk), noff(nk + 1, 0);
+    VectorType<float> rhs(nk);
+    thrust::gather(kept.begin(), kept.end(), rows.sizes.begin(), sizes.begin());
+    thrust::gather(kept.begin(), kept.end(), rows.rhs.begin(), rhs.begin());
+    thrust::copy(sizes.begin(), sizes.end(), noff.begin());
+    thrust::exclusive_scan(noff.begin(), noff.end(), noff.begin());
+    const int nnz = noff[nk];
+    VectorType<long long> keys(nnz);
+    VectorType<float> coefs(nnz);
+    {
+        const int* kp_ptr = thrust::raw_pointer_cast(kept.data());
+        const int* no_ptr = thrust::raw_pointer_cast(noff.data());
+        long long* nk_ptr = thrust::raw_pointer_cast(keys.data());
+        float* nc_ptr = thrust::raw_pointer_cast(coefs.data());
+        thrust::for_each(thrust::make_counting_iterator(0), thrust::make_counting_iterator(nk),
+            [=] PDHG_HOST_DEVICE (const int i) {
+                const int r = kp_ptr[i];
+                for (int q = of_ptr[r], o = no_ptr[i]; q < of_ptr[r + 1]; ++q, ++o) { nk_ptr[o] = k_ptr[q]; nc_ptr[o] = c_ptr[q]; }
+            });
+    }
+    add_edges(keys);
+    add_rows(keys, coefs, sizes, rhs);
     return nk;
 }
 
@@ -1605,7 +1666,8 @@ double pdhg_dual_solver(Graph<VectorType>& G,
 
     const bool separators = band.separators > 0 && lifted_G.num_directed_edges() > 0 && base_G.num_directed_edges() > 0;
     HopPairs<VectorType> separator_hop;
-    if (separators && (band.separators & 1))
+    const bool two_partition_rings = band.two_partitions > 0 && lifted_G.num_directed_edges() > 0 && base_G.num_directed_edges() > 0;
+    if ((separators && (band.separators & 1)) || two_partition_rings)
         separator_hop = compute_hop_pairs(base_G, band.separator_radius);
 
     // without band stars the primal cycles are classified by the averaged dual of the round (with them by x)
@@ -1679,6 +1741,13 @@ double pdhg_dual_solver(Graph<VectorType>& G,
                     0.01f, band.separator_max, verbose), X, X);
         }
         new_rows += new_separators;
+        // lifted 2-partition inequalities violated by the current primal iterate
+        int new_two_partitions = 0;
+        if (band.two_partitions > 0 && outer > 0)
+            new_two_partitions = lp.add_unique_rows(find_lifted_two_partition_rows<VectorType>(lp.value_graph(lp.x),
+                two_partition_rings ? &separator_hop : nullptr, band.separator_radius, band.two_partitions, 0.05f, 0.02f,
+                band.separator_max, verbose));
+        new_rows += new_two_partitions;
         // cycles closed by cut variables inside components of joined variables of the current x (in
         // the first round only if nothing else was found: the initial x cuts all repulsive edges)
         int new_primal = 0;
@@ -1692,7 +1761,7 @@ double pdhg_dual_solver(Graph<VectorType>& G,
             new_band = lp.add_band_stars(band, outer);
         new_rows += 2 * new_band;
         if (verbose)
-            std::cout << "pdhg outer " << outer << ": " << new_triangles << " new triangles, " << new_primal << " primal cycle triangles, " << new_primal_triangles << " primal triangles, " << new_band << " band star triangles, " << new_separators << " separator rows, " << new_rows
+            std::cout << "pdhg outer " << outer << ": " << new_triangles << " new triangles, " << new_primal << " primal cycle triangles, " << new_primal_triangles << " primal triangles, " << new_band << " band star triangles, " << new_separators << " separator rows, " << new_two_partitions << " 2-partition rows, " << new_rows
                       << " new rows, " << lp.num_rows() << " rows, " << lp.num_edges() << " variables\n";
         if (new_rows == 0)
         {
