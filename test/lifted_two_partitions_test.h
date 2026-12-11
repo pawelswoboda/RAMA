@@ -71,13 +71,13 @@ void test_k4_row()
     const auto hop = compute_hop_pairs(B, 3);
     for (const bool rings : {false, true})
     {
-        const auto rows = to_host(find_lifted_two_partition_rows(X, rings ? &hop : nullptr, 3, 3, 0.05f, 0.02f, 100, false));
+        const auto rows = to_host(find_lifted_two_partition_rows(X, rings ? &hop : nullptr, 3, 4, 0.05f, 0.02f, 100, false));
         test(rows.size() == 1, "one K4 row for the hub of the star");
         test(rows[0].entries.size() == 6 && rows[0].rhs == 1.0f, "K4 row: 6 entries, right side 1");
         for (auto [k, c] : rows[0].entries)
             test(c == ((k >> 32) == 0 ? -1.0f : 1.0f), "K4 row: spokes -1, rim +1");
     }
-    test(find_lifted_two_partition_rows(X, &hop, 3, 2, 0.05f, 0.02f, 100, false).sizes.size() == 0, "no rows with two rim nodes");
+    test(find_lifted_two_partition_rows(X, &hop, 3, 3, 0.05f, 0.02f, 100, false).sizes.size() == 0, "no rows with two rim nodes");
 }
 
 // Base tree 0 - 1, 1 - 2, 1 - 3 with the lifted pairs 02, 03, 23: node 1 separates the hub 0 from {2, 3}. With 01 cut,
@@ -91,13 +91,39 @@ void test_lifted_row()
     const auto X = make_graph<VectorType>(4, t, h, x);
     const auto B = make_graph<VectorType>(4, {0, 1, 1}, {1, 2, 3}, {1.0f, 1.0f, 1.0f});
     const auto hop = compute_hop_pairs(B, 3);
-    const auto rows = to_host(find_lifted_two_partition_rows(X, &hop, 3, 3, 0.05f, 0.02f, 100, false));
+    const auto rows = to_host(find_lifted_two_partition_rows(X, &hop, 3, 5, 0.05f, 0.02f, 100, false));
     test(rows.size() == 1, "one lifted row");
     std::map<long long, float> expected{{key(2, 3), 1.0f}, {key(0, 2), -1.0f}, {key(0, 3), -1.0f}, {key(0, 1), 1.0f}};
     test(rows[0].entries.size() == 4 && rows[0].rhs == 0.0f, "lifted row: 4 entries, right side 0");
     for (auto [k, c] : rows[0].entries)
         test(expected.count(k) && expected[k] == c, "lifted row: x23 - x02 - x03 + x01");
-    test(find_lifted_two_partition_rows<VectorType>(X, nullptr, 3, 3, 0.05f, 0.02f, 100, false).sizes.size() == 0, "no row without layers");
+    test(find_lifted_two_partition_rows<VectorType>(X, nullptr, 3, 5, 0.05f, 0.02f, 100, false).sizes.size() == 0, "no row without layers");
+}
+
+// K5 with S = {0, 1}, T = {2, 3, 4}: the six pairs between S and T at 1/2 and all others cut violate the K5 inequality
+// x01 + x23 + x24 + x34 - sum_{s in S, t in T} x_st <= 0 by 1 (and the K4 inequalities of both hubs by 1/2).
+template<template<typename> class VectorType>
+void test_k5_row()
+{
+    using namespace two_partitions_test;
+    std::vector<int> t, h;
+    std::vector<float> x;
+    for (int a = 0; a < 5; ++a)
+        for (int b = a + 1; b < 5; ++b) { t.push_back(a); h.push_back(b); x.push_back(a < 2 && b >= 2 ? 0.5f : 1.0f); }
+    const auto X = make_graph<VectorType>(5, t, h, x);
+    const auto rows = to_host(find_lifted_two_partition_rows<VectorType>(X, nullptr, 3, 5, 0.05f, 0.02f, 100, false));
+    test(rows.size() == 3, "two K4 rows and one K5 row");
+    int k5 = 0;
+    for (const auto& r : rows)
+        if (r.entries.size() == 10)
+        {
+            ++k5;
+            test(r.rhs == 0.0f, "K5 row: right side 0");
+            for (auto [k, c] : r.entries)
+                test(c == (((k >> 32) < 2 && (k & 0xffffffffLL) >= 2) ? -1.0f : 1.0f), "K5 row: pairs between S and T -1, others +1");
+        }
+    test(k5 == 1, "one K5 row");
+    test(find_lifted_two_partition_rows<VectorType>(X, nullptr, 3, 4, 0.05f, 0.02f, 100, false).sizes.size() == 2, "no K5 row up to K4");
 }
 
 // Random base graphs with random extra pairs: every row found at a random fractional point is violated there and
@@ -138,17 +164,17 @@ void test_random_points(const unsigned seed)
             xd[kv.first] = find((int)(kv.first >> 32)) == find((int)(kv.first & 0xffffffffLL)) ? 0.0f : 1.0f;
         decompositions.push_back(xd);
     }
-    for (const int max_rim : {2, 3})
+    for (const int max_clique : {3, 4, 5})
         for (const bool rings : {false, true})
         {
-            const auto rows = to_host(find_lifted_two_partition_rows(X, rings ? &hop : nullptr, 4, max_rim, 0.05f, 0.02f, 100000, false));
+            const auto rows = to_host(find_lifted_two_partition_rows(X, rings ? &hop : nullptr, 4, max_clique, 0.05f, 0.02f, 100000, false));
             for (const auto& r : rows)
             {
                 test(excess(r, x) >= 0.02f - 1e-4f, "2-partition row is violated at the point it was separated on");
                 for (const auto& xd : decompositions)
                     test(excess(r, xd) <= 1e-4f, "2-partition row holds at a decomposition");
             }
-            if (!rings && max_rim == 2)
+            if (!rings && max_clique == 3)
                 test(rows.empty(), "rows with two rim nodes need a layer");
         }
 }
@@ -158,6 +184,7 @@ void run_all_lifted_two_partitions_tests()
 {
     test_k4_row<VectorType>();
     test_lifted_row<VectorType>();
+    test_k5_row<VectorType>();
     for (unsigned seed = 1; seed <= 30; ++seed)
         test_random_points<VectorType>(seed);
 }

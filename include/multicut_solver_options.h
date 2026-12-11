@@ -43,7 +43,8 @@ struct multicut_solver_options {
     int pdhg_separators = 0;
     int pdhg_separator_radius = 4;
     // lifted 2-partition inequalities violated by the PDHG primal iterate (lifted_two_partitions.h):
-    // 0 = off, 2 = hubs with two rim nodes, 3 = and with three (the K4 inequalities and their lifted form)
+    // 0 = off, else the largest clique: 3 = hubs with two rim nodes, 4 = and with three (the K4 inequalities and
+    // their lifted form), 5 = and two hubs with three rim nodes (K5)
     int pdhg_two_partitions = 0;
     bool only_compute_lb = false;
     int max_time_sec = -1;
@@ -273,9 +274,10 @@ struct multicut_solver_options {
             ->check(CLI::Range(0, 3))
             ->group("Dual solver");
         app.add_option("--pdhg-two-partitions", pdhg_two_partitions,
-            "PDHG: lifted 2-partition inequalities violated by the primal iterate (0 = off, 2 = hubs with two rim nodes, "
-            "3 = and with three: the K4 inequalities and their lifted form)")
-            ->check(CLI::IsMember({0, 2, 3}))
+            "PDHG: lifted 2-partition inequalities violated by the primal iterate on cliques of up to this many nodes "
+            "(0 = off, 3 = a hub and two rim nodes, 4 = and three rim nodes: the K4 inequalities and their lifted form, "
+            "5 = and two hubs with three rim nodes: K5)")
+            ->check(CLI::IsMember({0, 3, 4, 5}))
             ->group("Dual solver");
         app.add_option("--pdhg-separator-radius", pdhg_separator_radius,
             "PDHG: largest ring radius (hop distance in the base graph) of the ring separators and of the layers of the "

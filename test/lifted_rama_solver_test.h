@@ -620,7 +620,7 @@ void test_lifted_two_partitions()
         const double opt = brute_force_lifted_optimum(h);
 
         double lb_plain = 0.0;
-        for (const auto [separators, two_partitions] : {std::pair<int,int>{0, 0}, {0, 2}, {0, 3}, {3, 3}})
+        for (const auto [separators, two_partitions] : {std::pair<int,int>{0, 0}, {0, 3}, {0, 4}, {0, 5}, {3, 5}})
         {
             Graph<VectorType> base_G(h.num_nodes, h.tails.begin(), h.tails.end(),
                                      h.heads.begin(), h.heads.end(), h.costs.begin(), h.costs.end());

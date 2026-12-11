@@ -263,8 +263,8 @@ struct pdhg_band_options {
     int separators = 0;
     int separator_radius = 4;
     int separator_max = 200000;
-    // lifted 2-partition inequalities violated by the primal iterate (lifted_two_partitions.h): 0 = off, 2 = hubs
-    // with two rim nodes, 3 = and with three (K4); layers up to separator_radius, at most separator_max rows per round
+    // lifted 2-partition inequalities violated by the primal iterate (lifted_two_partitions.h): 0 = off, else the
+    // largest clique (3, 4 or 5); layers up to separator_radius, at most separator_max rows per round
     int two_partitions = 0;
 };
 
