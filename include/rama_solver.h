@@ -498,26 +498,22 @@ VectorType<float> smooth_node_field(const Graph<VectorType>& G, const int seed, 
     thrust::transform(thrust::make_counting_iterator(0), thrust::make_counting_iterator(n), r.begin(),
         [=] SOLVER_HOST_DEVICE (const int v) { return (float)(pdhg_detail::mix64((unsigned long long)v ^ s) >> 40) / (float)(1ULL << 24) * 2.0f - 1.0f; });
     if (m == 0) return r;
-    VectorType<int> t(G.get_tails()), h(G.get_heads());
-    thrust::sort_by_key(t.begin(), t.end(), h.begin());
-    VectorType<int> deg(n, 0), keys(n);
-    VectorType<float> sums(n), part(n), vals(m);
-    {
-        VectorType<int> ones(m, 1), cnt(n);
-        const int nk = std::distance(keys.begin(), thrust::reduce_by_key(t.begin(), t.end(), ones.begin(), keys.begin(), cnt.begin()).first);
-        thrust::scatter(cnt.begin(), cnt.begin() + nk, keys.begin(), deg.begin());
-    }
-    const int* d_ptr = thrust::raw_pointer_cast(deg.data());
+    // the edges of a Graph are sorted by tail: the neighbours of v are the heads off[v], ..., off[v + 1] - 1
+    const VectorType<int> offsets = G.compute_node_offsets();
+    const int* off = thrust::raw_pointer_cast(offsets.data());
+    const int* h_ptr = G.get_heads_ptr();
+    VectorType<float> next(n);
     for (int it = 0; it < iters; ++it)
     {
         const float* r_ptr = thrust::raw_pointer_cast(r.data());
-        thrust::transform(h.begin(), h.end(), vals.begin(), [=] SOLVER_HOST_DEVICE (const int w) { return r_ptr[w]; });
-        thrust::fill(sums.begin(), sums.end(), 0.0f);
-        const int nk = std::distance(keys.begin(), thrust::reduce_by_key(t.begin(), t.end(), vals.begin(), keys.begin(), part.begin()).first);
-        thrust::scatter(part.begin(), part.begin() + nk, keys.begin(), sums.begin());
-        const float* s_ptr = thrust::raw_pointer_cast(sums.data());
-        thrust::transform(thrust::make_counting_iterator(0), thrust::make_counting_iterator(n), r.begin(),
-            [=] SOLVER_HOST_DEVICE (const int v) { return (r_ptr[v] + s_ptr[v]) / (1.0f + (float)d_ptr[v]); });
+        thrust::transform(thrust::make_counting_iterator(0), thrust::make_counting_iterator(n), next.begin(),
+            [=] SOLVER_HOST_DEVICE (const int v) {
+                float sum = 0.0f;
+                for (int e = off[v]; e < off[v + 1]; ++e)
+                    sum += r_ptr[h_ptr[e]];
+                return (r_ptr[v] + sum) / (1.0f + (float)(off[v + 1] - off[v]));
+            });
+        r.swap(next);
     }
     const float mean = thrust::reduce(r.begin(), r.end(), 0.0f) / (float)n;
     const float var = thrust::transform_reduce(r.begin(), r.end(), [=] SOLVER_HOST_DEVICE (const float v) { return (v - mean) * (v - mean); },
@@ -567,49 +563,46 @@ Graph<VectorType> disjoint_copies(const Graph<VectorType>& G, const int k, const
     return Graph<VectorType>(k * n, std::move(tails), std::move(heads), std::move(costs), false, true);
 }
 
+// Weights of the threshold dynamics: the union graph of the base and lifted edges with w = c for repulsive edges and
+// cmax (c / cmax)^(1 + power) for attractive ones (weak attractive edges become barriers: the walls follow the
+// valleys of the costs).
+template<template<typename> class VectorType>
+Graph<VectorType> threshold_dynamics_weights(const Graph<VectorType>& base_G, const Graph<VectorType>& lifted_G,
+                                             const float power)
+{
+    Graph<VectorType> W = create_union_graph(base_G, lifted_G);
+    const float cmax = W.max();
+    if (power > 0.0f && cmax > 0.0f)
+    {
+        float* w_ptr = W.get_writeable_costs_ptr();
+        thrust::for_each(thrust::make_counting_iterator(0), thrust::make_counting_iterator((int)W.num_directed_edges()),
+            [=] SOLVER_HOST_DEVICE (const int e) {
+                if (w_ptr[e] > 0.0f)
+                    w_ptr[e] = cmax * std::pow(w_ptr[e] / cmax, 1.0f + power);
+            });
+    }
+    return W;
+}
+
 // Threshold dynamics (graph MBO scheme) for the two-colouring energy sum_e c_e [f_u != f_v], f in {-1, 1}: starting
 // from the sign of a smooth random node field, `rounds` times `steps` steps of the lazy signed diffusion
-// f_u <- (f_u + sum_v w_uv f_v / sum_v |w_uv|) / 2 over the base and lifted edges (attractive edges average,
-// repulsive edges average the flipped value), then f <- sign(f). The domain walls move by weighted curvature: they
-// are pinned where the coupling is weak or repulsive (contours) and straighten across attractive regions, which
-// closes the gaps of open contours (the contraction algorithms merge through such gaps). Weights: w = c for
-// repulsive edges, cmax (c / cmax)^(1 + power) for attractive ones (weak attractive edges become barriers, the walls
-// follow the valleys of the costs). Returns the connected components (in the base graph) of the two sign classes:
-// an over-segmentation meant as a fusion proposal, not as a decomposition.
+// f_u <- (f_u + sum_v w_uv f_v / sum_v |w_uv|) / 2 over the edges of W (threshold_dynamics_weights; attractive edges
+// average, repulsive edges average the flipped value), then f <- sign(f). The domain walls move by weighted
+// curvature: they are pinned where the coupling is weak or repulsive (contours) and straighten across attractive
+// regions, which closes the gaps of open contours (the contraction algorithms merge through such gaps).
+// Returns the two-colouring (0 / 1). It is meant as a fusion proposal, not as a decomposition (its classes are not
+// connected): fusion only uses which base edges a proposal cuts.
 template<template<typename> class VectorType>
-VectorType<int> threshold_dynamics_labeling(const Graph<VectorType>& base_G, const Graph<VectorType>& lifted_G,
-                                            const int seed, const int rounds, const float power,
+VectorType<int> threshold_dynamics_coloring(const Graph<VectorType>& base_G, const Graph<VectorType>& W,
+                                            const int seed, const int rounds,
                                             const int steps = 20, const int field_iters = 20)
 {
     const int n = base_G.num_nodes();
-    const size_t mb = base_G.num_directed_edges(), ml = lifted_G.num_directed_edges(), m = mb + ml;
-    VectorType<float> f = smooth_node_field<VectorType>(base_G, seed, field_iters);
-    VectorType<int> t(m), h(m);
-    VectorType<float> w(m);
-    thrust::copy(base_G.get_tails().begin(), base_G.get_tails().end(), t.begin());
-    thrust::copy(base_G.get_heads().begin(), base_G.get_heads().end(), h.begin());
-    thrust::copy(base_G.get_costs().begin(), base_G.get_costs().end(), w.begin());
-    if (ml > 0)
-    {
-        thrust::copy(lifted_G.get_tails().begin(), lifted_G.get_tails().end(), t.begin() + mb);
-        thrust::copy(lifted_G.get_heads().begin(), lifted_G.get_heads().end(), h.begin() + mb);
-        thrust::copy(lifted_G.get_costs().begin(), lifted_G.get_costs().end(), w.begin() + mb);
-    }
-    const float cmax = thrust::reduce(w.begin(), w.end(), 0.0f, thrust::maximum<float>());
-    if (power > 0.0f && cmax > 0.0f)
-        thrust::transform(w.begin(), w.end(), w.begin(), [=] SOLVER_HOST_DEVICE (const float c) {
-            return c > 0.0f ? cmax * std::pow(c / cmax, 1.0f + power) : c; });
-    thrust::sort_by_key(t.begin(), t.end(), thrust::make_zip_iterator(thrust::make_tuple(h.begin(), w.begin())));
-    VectorType<int> keys(n);
-    VectorType<float> part(n), den(n, 0.0f), sums(n), vals(m);
-    thrust::transform(w.begin(), w.end(), vals.begin(), [] SOLVER_HOST_DEVICE (const float c) { return c < 0.0f ? -c : c; });
-    {
-        const int nk = std::distance(keys.begin(), thrust::reduce_by_key(t.begin(), t.end(), vals.begin(), keys.begin(), part.begin()).first);
-        thrust::scatter(part.begin(), part.begin() + nk, keys.begin(), den.begin());
-    }
-    const float* d_ptr = thrust::raw_pointer_cast(den.data());
-    const int* h_ptr = thrust::raw_pointer_cast(h.data());
-    const float* w_ptr = thrust::raw_pointer_cast(w.data());
+    VectorType<float> f = smooth_node_field<VectorType>(base_G, seed, field_iters), next(n);
+    const VectorType<int> offsets = W.compute_node_offsets();
+    const int* off = thrust::raw_pointer_cast(offsets.data());
+    const int* h_ptr = W.get_heads_ptr();
+    const float* w_ptr = W.get_costs_ptr();
     auto threshold = [&]() {
         thrust::transform(f.begin(), f.end(), f.begin(), [] SOLVER_HOST_DEVICE (const float v) { return v >= 0.0f ? 1.0f : -1.0f; });
     };
@@ -619,32 +612,23 @@ VectorType<int> threshold_dynamics_labeling(const Graph<VectorType>& base_G, con
         for (int it = 0; it < steps; ++it)
         {
             const float* f_ptr = thrust::raw_pointer_cast(f.data());
-            thrust::transform(thrust::make_counting_iterator<size_t>(0), thrust::make_counting_iterator<size_t>(m), vals.begin(),
-                [=] SOLVER_HOST_DEVICE (const size_t e) { return w_ptr[e] * f_ptr[h_ptr[e]]; });
-            thrust::fill(sums.begin(), sums.end(), 0.0f);
-            const int nk = std::distance(keys.begin(), thrust::reduce_by_key(t.begin(), t.end(), vals.begin(), keys.begin(), part.begin()).first);
-            thrust::scatter(part.begin(), part.begin() + nk, keys.begin(), sums.begin());
-            const float* s_ptr = thrust::raw_pointer_cast(sums.data());
-            thrust::transform(thrust::make_counting_iterator(0), thrust::make_counting_iterator(n), f.begin(),
-                [=] SOLVER_HOST_DEVICE (const int v) { return d_ptr[v] > 0.0f ? 0.5f * (f_ptr[v] + s_ptr[v] / d_ptr[v]) : f_ptr[v]; });
+            thrust::transform(thrust::make_counting_iterator(0), thrust::make_counting_iterator(n), next.begin(),
+                [=] SOLVER_HOST_DEVICE (const int v) {
+                    float sum = 0.0f, den = 0.0f;
+                    for (int e = off[v]; e < off[v + 1]; ++e)
+                    {
+                        sum += w_ptr[e] * f_ptr[h_ptr[e]];
+                        den += w_ptr[e] < 0.0f ? -w_ptr[e] : w_ptr[e];
+                    }
+                    return den > 0.0f ? 0.5f * (f_ptr[v] + sum / den) : f_ptr[v];
+                });
+            f.swap(next);
         }
         threshold();
     }
-    // components of the base edges whose endpoints have the same sign
-    const float* f_ptr = thrust::raw_pointer_cast(f.data());
-    const int* bt = base_G.get_tails_ptr();
-    const int* bh = base_G.get_heads_ptr();
-    VectorType<int> same(mb);
-    thrust::transform(thrust::make_counting_iterator<size_t>(0), thrust::make_counting_iterator<size_t>(mb), same.begin(),
-        [=] SOLVER_HOST_DEVICE (const size_t e) { return f_ptr[bt[e]] == f_ptr[bh[e]] ? 1 : 0; });
-    const int na = thrust::count(same.begin(), same.end(), 1);
-    VectorType<int> at(na), ah(na);
-    thrust::copy_if(base_G.get_tails().begin(), base_G.get_tails().end(), same.begin(), at.begin(),
-                    [] SOLVER_HOST_DEVICE (const int a) { return a == 1; });
-    thrust::copy_if(base_G.get_heads().begin(), base_G.get_heads().end(), same.begin(), ah.begin(),
-                    [] SOLVER_HOST_DEVICE (const int a) { return a == 1; });
-    VectorType<int> cc = connected_components::compute_cc<VectorType>(n, at, ah);
-    return compress_label_sequence<VectorType>(cc, n - 1);
+    VectorType<int> colors(n);
+    thrust::transform(f.begin(), f.end(), colors.begin(), [] SOLVER_HOST_DEVICE (const float v) { return v > 0.0f ? 1 : 0; });
+    return colors;
 }
 
 } // namespace rama_solver_detail
@@ -942,17 +926,21 @@ rama_solver(Graph<VectorType>& base_G, Graph<VectorType>& lifted_G,
             keep(std::move(both));
             keep(std::move(fbest));
         }
-        // threshold dynamics proposals: over-segmentations whose walls follow the contours and close their gaps.
+        // threshold dynamics proposals: two-colourings whose walls follow the contours and close their gaps.
         // The walls of several proposals are needed to close one contour, so they are fused with the best eight at
         // a time. The fused problem is small (a few thousand groups), but the contraction leaks through the gaps on
         // it as well: it is solved with fusion itself (random and field proposals on the contracted graph, which
         // are cheap there and reach the closures)
+        Graph<VectorType> wall_weights;
+        if (opts.fusion_mbo > 0)
+            wall_weights = rama_solver_detail::threshold_dynamics_weights<VectorType>(
+                input_base_G, input_lifted_G, opts.fusion_mbo_power);
         for (int k0 = 0; k0 < opts.fusion_mbo; k0 += 8)
         {
             std::vector<VectorType<int>> walls;
             for (int k = k0; k < std::min(k0 + 8, opts.fusion_mbo); ++k)
-                walls.push_back(rama_solver_detail::threshold_dynamics_labeling<VectorType>(
-                    input_base_G, input_lifted_G, (12 << 20) + k, opts.fusion_mbo_rounds, opts.fusion_mbo_power));
+                walls.push_back(rama_solver_detail::threshold_dynamics_coloring<VectorType>(
+                    input_base_G, wall_weights, (12 << 20) + k, opts.fusion_mbo_rounds));
             walls.push_back(best);
             multicut_solver_options inner = opts;
             inner.fusion = true;
