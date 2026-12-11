@@ -174,6 +174,16 @@ RING_HOST_DEVICE inline int pair_candidates(const tables& d, const int e, candid
     return n;
 }
 
+struct hub_candidates_of {
+    tables d; int max_rim;
+    RING_HOST_DEVICE int operator()(const int w, candidate* out) const { return hub_candidates(d, w, max_rim, out); }
+};
+
+struct pair_candidates_of {
+    tables d;
+    RING_HOST_DEVICE int operator()(const int e, candidate* out) const { return pair_candidates(d, e, out); }
+};
+
 // Appends the candidates of all items 0 .. num_items - 1 to cand: f(item, out) returns the number of candidates of
 // an item and writes them if out is given (count, then write).
 template<template<typename> class VectorType, typename F>
@@ -298,9 +308,9 @@ LpRows<VectorType> find_lifted_two_partition_rows(const Graph<VectorType>& X,
     {
         const tables t = d;
         const int max_rim = max_clique >= 4 ? 3 : 2;
-        collect_candidates(n, [t, max_rim] RING_HOST_DEVICE (int w, candidate* out) { return hub_candidates(t, w, max_rim, out); }, cand);
+        collect_candidates(n, hub_candidates_of{t, max_rim}, cand);
         if (max_clique >= 5)
-            collect_candidates(m, [t] RING_HOST_DEVICE (int e, candidate* out) { return pair_candidates(t, e, out); }, cand);
+            collect_candidates(m, pair_candidates_of{t}, cand);
     }
     const int nc = cand.size();
     if (verbose)

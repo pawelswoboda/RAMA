@@ -1409,7 +1409,7 @@ void pdhg_lp<VectorType>::restart()
 }
 
 // Rounding costs from the dual point y_best (g must hold c + A^T y_best). With y, the costs split
-// into c = g + sum_f theta_f (+ the rows not in factors, i.e. band star rows, which stay in g), where
+// into c = g + sum_f theta_f (+ the rows not in factors, i.e. band star and 2-partition rows, which stay in g), where
 // theta_f = -A_f^T y_f is the part of factor f (a triangle with its 3 rows, or a cut / ring factor
 // with one row per lifted edge); min over the labelings of f of theta_f >= -b_f.y_f. This is the
 // overparametrized (factor) form of the dual that message passing works in. The primal heuristics
