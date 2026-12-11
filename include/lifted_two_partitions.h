@@ -100,41 +100,70 @@ struct candidate {
     int s[2], t[3], rho[2];
 };
 
-// Keeps the cap most violated candidates in out (if given; otherwise only counts up to cap).
-RING_HOST_DEVICE inline void keep_best(candidate* out, int& n, const int cap, const candidate& c)
-{
-    if (n < cap) { if (out) out[n] = c; ++n; return; }
-    if (!out) return;
-    int worst = 0;
-    for (int q = 1; q < cap; ++q) if (out[q].violation < out[worst].violation) worst = q;
-    if (c.violation > out[worst].violation) out[worst] = c;
-}
+// The cap most violated candidates of one item, written to out if given (otherwise only counted up to cap).
+struct best_candidates {
+    candidate* out;
+    int cap, n = 0, worst = 0;
+
+    RING_HOST_DEVICE best_candidates(candidate* out_, const int cap_) : out(out_), cap(cap_) {}
+
+    // counting only, and the cap is reached
+    RING_HOST_DEVICE bool full() const { return !out && n == cap; }
+
+    // a candidate below this violation is not kept
+    RING_HOST_DEVICE float threshold(const float min_violation) const
+    {
+        return (out && n == cap && out[worst].violation > min_violation) ? out[worst].violation : min_violation;
+    }
+
+    RING_HOST_DEVICE void add(const candidate& c)
+    {
+        if (n < cap) {
+            if (out) { out[n] = c; if (c.violation < out[worst].violation) worst = n; }
+            ++n;
+        }
+        else if (out && c.violation > out[worst].violation) {
+            out[worst] = c;
+            for (int q = 0; q < cap; ++q) if (out[q].violation < out[worst].violation) worst = q;
+        }
+    }
+};
 
 // The most violated candidates of hub w with two and (max_rim = 3) three rim nodes. Returns their number.
 RING_HOST_DEVICE inline int hub_candidates(const tables& d, const int w, const int max_rim, candidate* out)
 {
-    const int f0 = d.foff[w], f1 = d.foff[w + 1] - f0 < max_spokes ? d.foff[w + 1] : f0 + max_spokes;
-    int n = 0, rho;
-    for (int i = f0; i < f1; ++i)
-        for (int j = i + 1; j < f1; ++j) {
-            const int ti = d.xh[d.fs[i]], tj = d.xh[d.fs[j]];
-            const float yij = joined(d, ti, tj);
+    const int f0 = d.foff[w], nf = d.foff[w + 1] - f0 < max_spokes ? d.foff[w + 1] - f0 : max_spokes;
+    if (nf < 2) return 0;
+    int t[max_spokes], D[max_spokes];
+    float y[max_spokes];
+    for (int i = 0; i < nf; ++i) {
+        t[i] = d.xh[d.fs[f0 + i]];
+        y[i] = 1.0f - d.x[d.fs[f0 + i]];
+        D[i] = hop_distance(d, w, t[i]);
+    }
+    best_candidates best(out, max_per_hub);
+    int rho;
+    for (int i = 0; i < nf && !best.full(); ++i)
+        for (int j = i + 1; j < nf; ++j) {
+            const float yij = joined(d, t[i], t[j]);
             if (yij < 0.0f) continue;
-            const float lhs2 = (1.0f - d.x[d.fs[i]]) + (1.0f - d.x[d.fs[j]]) - yij;
-            const int Di = hop_distance(d, w, ti), Dj = hop_distance(d, w, tj), D2 = Di < Dj ? Di : Dj;
+            const float lhs2 = y[i] + y[j] - yij;
+            const int D2 = D[i] < D[j] ? D[i] : D[j];
             // without a layer the pair is a triangle inequality
             const float v2 = lhs2 - hub_bound(d, w, D2, rho);
-            if (rho > 0 && v2 >= d.min_violation) keep_best(out, n, max_per_hub, {v2, {w, -1}, {ti, tj, -1}, {rho, 0}});
-            for (int k = j + 1; max_rim >= 3 && k < f1; ++k) {
-                const int tk = d.xh[d.fs[k]];
-                const float yik = joined(d, ti, tk), yjk = joined(d, tj, tk);
-                if (yik < 0.0f || yjk < 0.0f) continue;
-                const int Dk = hop_distance(d, w, tk);
-                const float v3 = lhs2 + (1.0f - d.x[d.fs[k]]) - yik - yjk - hub_bound(d, w, Dk < D2 ? Dk : D2, rho);
-                if (v3 >= d.min_violation) keep_best(out, n, max_per_hub, {v3, {w, -1}, {ti, tj, tk}, {rho, 0}});
+            if (rho > 0 && v2 >= d.min_violation) best.add({v2, {w, -1}, {t[i], t[j], -1}, {rho, 0}});
+            for (int k = j + 1; max_rim >= 3 && k < nf; ++k) {
+                const float thr = best.threshold(d.min_violation);
+                if (lhs2 + y[k] < thr) continue;
+                const float yik = joined(d, t[i], t[k]);
+                if (yik < 0.0f || lhs2 + y[k] - yik < thr) continue;
+                const float yjk = joined(d, t[j], t[k]);
+                if (yjk < 0.0f) continue;
+                const float v3 = lhs2 + y[k] - yik - yjk - hub_bound(d, w, D[k] < D2 ? D[k] : D2, rho);
+                if (v3 >= d.min_violation) best.add({v3, {w, -1}, {t[i], t[j], t[k]}, {rho, 0}});
             }
         }
-    return n;
+    return best.n;
 }
 
 // The most violated candidates of the two hubs of X edge e (tail < head, not joined) with three rim nodes among
@@ -154,24 +183,25 @@ RING_HOST_DEVICE inline int pair_candidates(const tables& d, const int e, candid
     if (nc < 3) return 0;
     for (int q = 0; q < nc; ++q) { D1[q] = hop_distance(d, w, t[q]); D2[q] = hop_distance(d, w2, t[q]); }
     const float yww = 1.0f - d.x[e];
-    int n = 0, rho1, rho2;
-    for (int i = 0; i < nc; ++i)
+    best_candidates best(out, max_per_pair);
+    int rho1, rho2;
+    for (int i = 0; i < nc && !best.full(); ++i)
         for (int j = i + 1; j < nc; ++j) {
             const float yij = joined(d, t[i], t[j]);
             if (yij < 0.0f) continue;
             for (int k = j + 1; k < nc; ++k) {
                 const float lhs = y[i] + y[j] + y[k] - yww - yij;
-                if (lhs < d.min_violation) continue;
+                if (lhs < best.threshold(d.min_violation)) continue;
                 const float yik = joined(d, t[i], t[k]), yjk = joined(d, t[j], t[k]);
                 if (yik < 0.0f || yjk < 0.0f) continue;
                 const int m1 = D1[i] < D1[j] ? (D1[i] < D1[k] ? D1[i] : D1[k]) : (D1[j] < D1[k] ? D1[j] : D1[k]);
                 const int m2 = D2[i] < D2[j] ? (D2[i] < D2[k] ? D2[i] : D2[k]) : (D2[j] < D2[k] ? D2[j] : D2[k]);
                 const float b1 = hub_bound(d, w, m1, rho1), b2 = hub_bound(d, w2, m2, rho2);
                 const float v = lhs - yik - yjk - b1 - b2;
-                if (v >= d.min_violation) keep_best(out, n, max_per_pair, {v, {w, w2}, {t[i], t[j], t[k]}, {rho1, rho2}});
+                if (v >= d.min_violation) best.add({v, {w, w2}, {t[i], t[j], t[k]}, {rho1, rho2}});
             }
         }
-    return n;
+    return best.n;
 }
 
 struct hub_candidates_of {
