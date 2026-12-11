@@ -1553,32 +1553,17 @@ Graph<VectorType> pdhg_lp<VectorType>::reduced_cost_graph() const
     return value_graph(g);
 }
 
-// Primal triangle separation: a visible pair with x > 1/2 + margin whose endpoints have a common neighbour over
-// two visible pairs with x < 1/2 - margin violates a triangle inequality by more than 2 margin. The search on the
-// reduced costs misses these triangles where the reduced costs are 0 (converged rounds). At most max_triangles
-// (in the order of find_triangles). Returns the number of new triangles.
+// Primal triangle separation: the conflicted cycle search on the values 1/2 - x of the visible variables instead of
+// the reduced costs. A pair with x > 1/2 + margin whose endpoints have a common neighbour over two pairs with
+// x < 1/2 - margin violates a triangle inequality by more than 2 margin (margin relative to the largest |1/2 - x|,
+// which is 1/2 as soon as a variable sits at a bound). The search on the reduced costs misses these triangles where
+// the reduced costs are 0 (converged rounds). At most max_triangles. Returns the number of new triangles.
 template<template<typename> class VectorType>
 int pdhg_lp<VectorType>::add_primal_triangles(const float margin, const long long max_triangles)
 {
     VectorType<float> vals(num_edges());
     thrust::transform(x.begin(), x.end(), vals.begin(), [] PDHG_HOST_DEVICE (const float v) { return 0.5f - v; });
-    const Graph<VectorType> xg = value_graph(vals);
-    const int nd = xg.num_directed_edges();
-    const int* t_ptr = xg.get_tails_ptr();
-    const int* h_ptr = xg.get_heads_ptr();
-    const float* c_ptr = xg.get_costs_ptr();
-    VectorType<int> sel(nd);
-    sel.erase(thrust::copy_if(thrust::make_counting_iterator(0), thrust::make_counting_iterator(nd), sel.begin(),
-        [=] PDHG_HOST_DEVICE (const int i) { return c_ptr[i] < -margin && t_ptr[i] < h_ptr[i]; }), sel.end());
-    const Graph<VectorType> joined = xg.filter(margin, FLT_MAX);
-    if (sel.size() == 0 || joined.num_directed_edges() == 0) return 0;
-    VectorType<int> ct(sel.size()), ch(sel.size());
-    VectorType<float> cc(sel.size());
-    thrust::gather(sel.begin(), sel.end(), xg.get_tails().begin(), ct.begin());
-    thrust::gather(sel.begin(), sel.end(), xg.get_heads().begin(), ch.begin());
-    thrust::gather(sel.begin(), sel.end(), xg.get_costs().begin(), cc.begin());
-    const VectorType<int> offsets = joined.compute_node_offsets();
-    auto [v1, v2, v3, strength] = find_triangles<VectorType>(ct, ch, offsets, joined.get_heads(), joined.get_costs(), cc, max_triangles);
+    auto [v1, v2, v3] = conflicted_cycles<VectorType>(value_graph(vals), 3, 2.0f * margin, false, max_triangles);
     return add_triangles(v1, v2, v3);
 }
 
