@@ -5,10 +5,6 @@
 
 template
 void deduplicate_triangles<thrust::host_vector>(
-    thrust::host_vector<int>&, thrust::host_vector<int>&, thrust::host_vector<int>&);
-
-template
-void deduplicate_triangles<thrust::host_vector>(
     thrust::host_vector<int>&, thrust::host_vector<int>&, thrust::host_vector<int>&,
     thrust::host_vector<float>&);
 

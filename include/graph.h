@@ -95,9 +95,6 @@ public:
     // Return filtered subgraph with costs in [lb, ub]
     Graph<VectorType> filter(const float lb, const float ub) const;
 
-    // Print for debugging
-    void print() const;
-
     // Check that no edge appears in both orientations.
     template<typename TAIL_ITERATOR, typename HEAD_ITERATOR>
     static bool is_single_orientation(TAIL_ITERATOR tail_begin, TAIL_ITERATOR tail_end,
@@ -499,27 +496,6 @@ Graph<VectorType> Graph<VectorType>::contract(const VectorType<int>& node_mappin
     // is_symmetric=false triggers ensure_symmetric() to add reverse edges
     return Graph<VectorType>(new_num_nodes, std::move(out_tails), std::move(out_heads),
                              std::move(out_costs), false, false);
-}
-
-template<template<typename> class VectorType>
-void Graph<VectorType>::print() const
-{
-    std::cout << "Graph:\n";
-    std::cout << "  nodes: " << num_nodes_ << ", edges: " << num_edges()
-              << " (" << num_directed_edges() << " directed)\n";
-
-    // Print first few edges
-    std::cout << "  First edges (tail, head, cost):\n";
-    size_t n = std::min(size_t(10), num_directed_edges());
-
-    // For device vectors, we need to copy to host first
-    thrust::host_vector<int> h_tails(tails_.begin(), tails_.begin() + n);
-    thrust::host_vector<int> h_heads(heads_.begin(), heads_.begin() + n);
-    thrust::host_vector<float> h_costs(costs_.begin(), costs_.begin() + n);
-
-    for (size_t i = 0; i < n; ++i) {
-        std::cout << "    (" << h_tails[i] << ", " << h_heads[i] << ", " << h_costs[i] << ")\n";
-    }
 }
 
 // Explicit instantiation declarations — suppress implicit instantiation of

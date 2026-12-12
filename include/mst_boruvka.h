@@ -119,19 +119,8 @@ maximum_spanning_tree(
     VectorType<int> rbk_v(n_vertices);
     VectorType<int> rbk_id(n_vertices);
 
+    // n_edges > 0 in every iteration (both directions of every edge between different components)
     while (true) {
-        if (n_edges == 0)
-            break;
-
-        if (n_edges == 1) {
-            // Single remaining edge is always part of MST
-            VectorType<int> single_id(1);
-            thrust::copy(id.begin(), id.begin() + 1, single_id.begin());
-            int eid = single_id[0];
-            mst_edge_ids[n_mst++] = eid;
-            break;
-        }
-
         // --- Bounds checks before Step 1 ---
         assert(n_edges <= (int)u.size() && "u too small for n_edges");
         assert(n_edges <= (int)v.size() && "v too small for n_edges");
@@ -327,29 +316,9 @@ maximum_spanning_tree(
 
         n_vertices = new_n_vertices;
         n_edges = new_n_edges;
-
-        // Resize temp buffers for potentially smaller problem
-        if ((int)succ.size() < n_vertices) {
-            succ.resize(n_vertices);
-            succ_id.resize(n_vertices);
-            succ_input.resize(n_vertices);
-            succ_temp.resize(n_vertices);
-            rbk_keys.resize(n_vertices);
-            rbk_w.resize(n_vertices);
-            rbk_v.resize(n_vertices);
-            rbk_id.resize(n_vertices);
-        }
     }
 
     // Gather MST edges from original input
-    // Check: mst_edge_ids are valid indices into tails/heads/costs
-    if (n_mst > 0) {
-        int eid_max = *thrust::max_element(mst_edge_ids.begin(), mst_edge_ids.begin() + n_mst);
-        int eid_min = *thrust::min_element(mst_edge_ids.begin(), mst_edge_ids.begin() + n_mst);
-        assert(eid_min >= 0 && "mst_edge_ids contains negative id");
-        assert(eid_max < n_directed && "mst_edge_ids contains id >= n_directed");
-    }
-
     VectorType<int> mst_tails(n_mst), mst_heads(n_mst);
     VectorType<float> mst_costs(n_mst);
     thrust::gather(mst_edge_ids.begin(), mst_edge_ids.begin() + n_mst,

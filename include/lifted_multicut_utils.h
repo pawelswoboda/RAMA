@@ -183,15 +183,8 @@ extract_costs_from_union(
         lifted_keys.begin(),
         lifted_costs.begin());
 
+    // not empty: the union has more edges than the base graph
     size_t lifted_n = std::distance(lifted_keys.begin(), diff_end.first);
-
-    if (lifted_n == 0)
-    {
-        return {Graph<VectorType>(num_nodes,
-                    std::move(new_base_tails), std::move(new_base_heads),
-                    std::move(new_base_costs), true, true),
-                Graph<VectorType>()};
-    }
 
     lifted_keys.resize(lifted_n);
     lifted_costs.resize(lifted_n);

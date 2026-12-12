@@ -112,32 +112,6 @@ inline void fill_quadrangle_triangles(
 
 } // namespace qd_detail
 
-// Remove duplicate triangles from three parallel vectors.
-// Sorts lexicographically by (v1, v2, v3) then removes consecutive duplicates.
-// Vectors are resized to the deduplicated count.
-template<template<typename> class VectorType>
-void deduplicate_triangles(
-    VectorType<int>& tri_v1,
-    VectorType<int>& tri_v2,
-    VectorType<int>& tri_v3)
-{
-    if (tri_v1.size() == 0)
-        return;
-
-    auto first = thrust::make_zip_iterator(
-        thrust::make_tuple(tri_v1.begin(), tri_v2.begin(), tri_v3.begin()));
-    auto last = thrust::make_zip_iterator(
-        thrust::make_tuple(tri_v1.end(), tri_v2.end(), tri_v3.end()));
-
-    thrust::sort(first, last);
-    auto new_last = thrust::unique(first, last);
-    const int new_size = new_last - first;
-
-    tri_v1.resize(new_size);
-    tri_v2.resize(new_size);
-    tri_v3.resize(new_size);
-}
-
 // Remove duplicate triangles, keeping the one with maximum strength.
 // Sorts by (v1, v2, v3, -strength), then unique on (v1, v2, v3) keeps first (max strength).
 template<template<typename> class VectorType>
@@ -280,13 +254,6 @@ find_quadrangles(
 }
 
 // Explicit instantiation declarations.
-extern template
-void deduplicate_triangles<thrust::host_vector>(
-    thrust::host_vector<int>&, thrust::host_vector<int>&, thrust::host_vector<int>&);
-extern template
-void deduplicate_triangles<thrust::device_vector>(
-    thrust::device_vector<int>&, thrust::device_vector<int>&, thrust::device_vector<int>&);
-
 extern template
 void deduplicate_triangles<thrust::host_vector>(
     thrust::host_vector<int>&, thrust::host_vector<int>&, thrust::host_vector<int>&,

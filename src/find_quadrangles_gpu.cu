@@ -2,10 +2,6 @@
 
 template
 void deduplicate_triangles<thrust::device_vector>(
-    thrust::device_vector<int>&, thrust::device_vector<int>&, thrust::device_vector<int>&);
-
-template
-void deduplicate_triangles<thrust::device_vector>(
     thrust::device_vector<int>&, thrust::device_vector<int>&, thrust::device_vector<int>&,
     thrust::device_vector<float>&);
 
