@@ -188,55 +188,14 @@ inline void coo_sorting(VectorType<int>& i, VectorType<int>& j, VectorType<float
     thrust::sort_by_key(first, last, data.begin());
 }
 
-template<template<typename> class VectorType>
-inline std::tuple<VectorType<int>, VectorType<int>> get_unique_with_counts(const VectorType<int>& input)
-{
-    assert(thrust::is_sorted(input.begin(), input.end()));
-    VectorType<int> unique_counts(input.size() + 1);
-    VectorType<int> unique_values(input.size());
-
-    auto new_end = thrust::unique_by_key_copy(input.begin(), input.end(), thrust::make_counting_iterator(0), unique_values.begin(), unique_counts.begin());
-    int num_unique = std::distance(unique_values.begin(), new_end.first);
-    unique_values.resize(num_unique);
-    unique_counts.resize(num_unique + 1); // contains smallest index of each unique element.
-
-    unique_counts[num_unique] = input.size();
-    thrust::adjacent_difference(unique_counts.begin(), unique_counts.end(), unique_counts.begin());
-    unique_counts = VectorType<int>(unique_counts.begin() + 1, unique_counts.end());
-
-    return {unique_values, unique_counts};
-}
-
-inline thrust::device_vector<int> invert_unique(const thrust::device_vector<int>& values, const thrust::device_vector<int>& counts)
-{
-    thrust::device_vector<int> counts_sum(counts.size() + 1);
-    counts_sum[0] = 0;
-    thrust::inclusive_scan(counts.begin(), counts.end(), counts_sum.begin() + 1);
-    
-    int out_size = counts_sum.back();
-    thrust::device_vector<int> output_indices(out_size, 0);
-
-    thrust::scatter(thrust::constant_iterator<int>(1), thrust::constant_iterator<int>(1) + values.size(), counts_sum.begin(), output_indices.begin());
-
-    thrust::inclusive_scan(output_indices.begin(), output_indices.end(), output_indices.begin());
-    thrust::transform(output_indices.begin(), output_indices.end(), thrust::make_constant_iterator(1), output_indices.begin(), thrust::minus<int>());
-
-    thrust::device_vector<int> out_values(out_size);
-    thrust::gather(output_indices.begin(), output_indices.end(), values.begin(), out_values.begin());
-
-    return out_values;
-}
-
+// CSR offsets of a sorted index vector: offsets[k] = number of entries < k, k = 0, ..., max_value + 1.
 template<template<typename> class VectorType>
 inline VectorType<int> compute_offsets(const VectorType<int>& i, const int max_value)
 {
     assert(thrust::is_sorted(i.begin(), i.end()));
-    VectorType<int> offsets(max_value + 2, 0);
-    VectorType<int> unique_ids, counts;
-    std::tie(unique_ids, counts) = get_unique_with_counts<VectorType>(i);
-    thrust::transform(unique_ids.begin(), unique_ids.end(), thrust::make_constant_iterator<int>(1), unique_ids.begin(), thrust::plus<int>());
-    thrust::scatter(counts.begin(), counts.end(), unique_ids.begin(), offsets.begin());
-    thrust::inclusive_scan(offsets.begin(), offsets.end(), offsets.begin());
+    VectorType<int> offsets(max_value + 2);
+    thrust::lower_bound(i.begin(), i.end(), thrust::make_counting_iterator(0),
+                        thrust::make_counting_iterator(max_value + 2), offsets.begin());
     return offsets;
 }
 

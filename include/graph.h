@@ -17,7 +17,8 @@
 #include <thrust/iterator/zip_iterator.h>
 #include <thrust/remove.h>
 #include <thrust/unique.h>
-#include <thrust/adjacent_difference.h>
+#include <thrust/binary_search.h>
+#include <thrust/iterator/counting_iterator.h>
 #include <thrust/scatter.h>
 #include <thrust/scan.h>
 #include <thrust/count.h>
@@ -113,7 +114,6 @@ private:
 
     // Helper for sorting COO format
     void coo_sort(VectorType<int>& i, VectorType<int>& j, VectorType<float>& costs);
-    VectorType<int> compute_offsets(const VectorType<int>& i, const int max_value) const;
 
     int num_nodes_ = 0;
     VectorType<float> costs_;
@@ -387,47 +387,13 @@ VectorType<float> Graph<VectorType>::self_loop_costs() const
 }
 
 template<template<typename> class VectorType>
-VectorType<int> Graph<VectorType>::compute_offsets(const VectorType<int>& i, const int max_value) const
-{
-    assert(thrust::is_sorted(i.begin(), i.end()));
-
-    VectorType<int> offsets(max_value + 2, 0);
-
-    // Count occurrences of each index
-    VectorType<int> unique_ids(i.size());
-    VectorType<int> counts(i.size());
-
-    auto first = i.begin();
-    auto last = i.end();
-
-    auto new_end = thrust::unique_by_key_copy(first, last,
-                                               thrust::make_counting_iterator(0),
-                                               unique_ids.begin(),
-                                               counts.begin());
-
-    size_t num_unique = std::distance(unique_ids.begin(), new_end.first);
-    unique_ids.resize(num_unique);
-    counts.resize(num_unique + 1);
-    counts[num_unique] = i.size();
-
-    thrust::adjacent_difference(counts.begin(), counts.end(), counts.begin());
-    VectorType<int> final_counts(counts.begin() + 1, counts.end());
-
-    // Scatter counts to appropriate positions
-    thrust::transform(unique_ids.begin(), unique_ids.end(),
-                     thrust::make_constant_iterator<int>(1),
-                     unique_ids.begin(),
-                     thrust::plus<int>());
-    thrust::scatter(final_counts.begin(), final_counts.end(), unique_ids.begin(), offsets.begin());
-    thrust::inclusive_scan(offsets.begin(), offsets.end(), offsets.begin());
-
-    return offsets;
-}
-
-template<template<typename> class VectorType>
 VectorType<int> Graph<VectorType>::compute_node_offsets() const
 {
-    return compute_offsets(tails_, num_nodes_ - 1);
+    // tails_ is sorted: offsets[v] = number of directed edges with tail < v
+    VectorType<int> offsets(num_nodes_ + 1);
+    thrust::lower_bound(tails_.begin(), tails_.end(), thrust::make_counting_iterator(0),
+                        thrust::make_counting_iterator(num_nodes_ + 1), offsets.begin());
+    return offsets;
 }
 
 // Functor for range filtering

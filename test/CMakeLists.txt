@@ -13,9 +13,6 @@ if(WITH_CUDA)
     add_executable(compute_offsets_test compute_offsets_test.cu)
     add_test(NAME compute_offsets COMMAND compute_offsets_test)
 
-    add_executable(compute_unique_test compute_unique_test.cu)
-    add_test(NAME compute_unique COMMAND compute_unique_test)
-
     add_executable(graph_gpu_test graph_gpu_test.cu)
     target_compile_definitions(graph_gpu_test PRIVATE ${GPU_COMPILE_DEFINITIONS})
     target_link_libraries(graph_gpu_test rama_gpu)
