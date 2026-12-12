@@ -80,6 +80,12 @@ node_labels, lower_bound, duration_ms, timeline = rama_py.rama([0, 1, 2], [1, 2,
 ```
 `rama()` runs on the GPU if RAMA was built with CUDA and a GPU is present, and on the CPU otherwise. Pass `device="cpu"` or `device="cuda"` to choose the backend, or call `rama_py.rama_cpu(...)` / `rama_py.rama_cuda(...)` directly (same arguments and return value). `rama_py.with_cuda` tells whether the GPU backend was built.
 
+Lifted multicut: pass the lifted edges as `lifted_i`, `lifted_j`, `lifted_costs` (the clusters are connected in the graph of the edges `i`, `j`):
+```python
+node_labels, lower_bound, duration_ms, timeline = rama_py.rama([0, 1], [1, 2], [-1, -1], opts, lifted_i=[0], lifted_j=[2], lifted_costs=[10])
+```
+All solver options of the CLI are attributes of `multicut_solver_options` (e.g. `opts.fusion = True`, `opts.pdhg_separators = 3`).
+
 The solver supports different modes which can be chosen by initializing multicut_solver_options by following:
 - `"P"`: For running purely primal algorithm (best runtime).
 - `"PD"`: This one offers good runtime vs quality tradeoff and is the default solver.

@@ -20,12 +20,21 @@ struct rama_py_result {
     std::vector<std::vector<int>> timeline;
 };
 
+// Lifted edges of a lifted multicut instance (empty for multicut). With lifted edges the input is prepared as
+// by the CLI (duplicate edges merged, lifted edges parallel to base edges added to them).
+struct rama_py_lifted {
+    std::vector<int> i, j;
+    std::vector<float> costs;
+};
+
 rama_py_result rama_solve_cpu(const std::vector<int>& i, const std::vector<int>& j,
-                              const std::vector<float>& costs, const multicut_solver_options& opts);
+                              const std::vector<float>& costs, const multicut_solver_options& opts,
+                              const rama_py_lifted& lifted = {});
 
 #ifdef RAMA_WITH_CUDA
 rama_py_result rama_solve_gpu(const std::vector<int>& i, const std::vector<int>& j,
-                              const std::vector<float>& costs, const multicut_solver_options& opts);
+                              const std::vector<float>& costs, const multicut_solver_options& opts,
+                              const rama_py_lifted& lifted = {});
 
 bool rama_gpu_available();
 
