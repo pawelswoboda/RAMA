@@ -151,14 +151,26 @@ def test_cpu_lifted_edge_joins_across_repulsive_path():
     assert len(set(labels)) == 1 and lb <= 1e-3
 
 
+def test_cpu_lifted_edge_parallel_to_base_edge():
+    # a lifted edge parallel to a base edge is added to it: the pair (0, 1) has cost -1 + 3 and is joined
+    i, j, costs = [0, 1], [1, 2], [-1.0, -1.0]
+    li, lj, lc = [0, 0], [1, 2], [3.0, -1.0]
+    labels, lb, _, _ = rama_py.rama_cpu(i, j, costs, lifted_i=li, lifted_j=lj, lifted_costs=lc)
+    assert labels[0] == labels[1] != labels[2]
+    obj = objective(labels, i, j, costs) + objective(labels, li, lj, lc)
+    assert abs(obj + 2.0) < 1e-6 and lb <= obj + 1e-3
+
+
 def test_cpu_fusion_never_worse():
-    for seed in range(3):
-        i, j, costs = random_graph(50, 200, seed)
-        _, _, obj = check_solution(rama_py.rama_cpu, 50, i, j, costs, rama_py.multicut_solver_options("PD"))
-        opts = rama_py.multicut_solver_options("PD")
-        opts.fusion = True
-        _, _, obj_fusion = check_solution(rama_py.rama_cpu, 50, i, j, costs, opts)
-        assert obj_fusion <= obj + 1e-3, (obj_fusion, obj)
+    # with P the fused problems are solved with PD
+    for solver_type in ["PD", "P"]:
+        for seed in range(3):
+            i, j, costs = random_graph(50, 200, seed)
+            _, _, obj = check_solution(rama_py.rama_cpu, 50, i, j, costs, rama_py.multicut_solver_options(solver_type))
+            opts = rama_py.multicut_solver_options(solver_type)
+            opts.fusion = True
+            _, _, obj_fusion = check_solution(rama_py.rama_cpu, 50, i, j, costs, opts)
+            assert obj_fusion <= obj + 1e-3, (solver_type, obj_fusion, obj)
 
 
 def test_generic_rama_dispatch():
