@@ -22,7 +22,7 @@
 // (joined), for a lifted pair uv, a set A of nodes and a set C of base edges meeting every u-v path,
 //     y_uv <= sum_{a in A} min(y_ua, y_av) + sum_{ab in C} y_ab
 // (only pairs of the input graph are charged; charging an edge ab with ua, ub, av or bv is never better than charging
-// its end node). A = BFS layer of u (ring) and C empty gives the ring factors of lifted_ring_factors.h, A empty the
+// its end node). A = BFS layer of u (ring) and C empty gives the ring inequalities, A empty the
 // lifted cut inequalities. Both functions separate on an LP point: X is the union graph with the costs x (both
 // orientations); the returned factors are cut factors whose cut side holds union graph edges (indices into X), i.e.
 // rows sum_P x - x_uv <= |P| - 1 (pass X as both graphs to add_factor_rows).

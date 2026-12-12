@@ -28,16 +28,9 @@
 #define RING_HOST_DEVICE
 #endif
 
-// Ring factors: lifted connectivity constraints from BFS layers of the base graph.
-//
-// If u and v are in the same cluster, a path of uncut base edges inside that cluster joins
-// them. For rho < d(u,v), every u-v path in the base graph passes through the BFS layer
-// A = {a : d(u,a) = rho}, so some a in A is in the cluster of u and v:
-//     1 - x_uv <= sum_{a in A} (1 - x_{p(a)}),  p(a) in {ua, av},
-// i.e. "if all pairs p(a), a in A, are cut, then (u,v) is cut". This is a cut factor whose cut
-// side holds union graph edges, so it is handled like the lifted cut factors. Compared to cut
-// inequalities over base edges, which a cut of k edges satisfies with each edge 1 - 1/k cut,
-// charging the separator with pairs to u or v also forces u ~ a ~ v.
+// Hop pairs: the pairs of nodes at distance at most max_radius in the base graph, with their distance (the BFS layers
+// of every node). Used by the ring separators of lifted_separators.h. (The reduced-cost ring factors this file is
+// named after were removed; the primal ring separators replace them.)
 
 // Hop distances in the base graph, 1 <= d(u,a) <= max_radius, keys (u << 32 | a), sorted.
 template<template<typename> class VectorType>
