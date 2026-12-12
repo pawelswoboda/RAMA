@@ -332,11 +332,6 @@ bool filter_cycles(
     auto first_mst = thrust::make_zip_iterator(thrust::make_tuple(mst_row_ids.begin(), mst_col_ids.begin()));
     auto last_mst = thrust::make_zip_iterator(thrust::make_tuple(mst_row_ids.end(), mst_col_ids.end()));
 
-    auto first_mst_val = thrust::make_zip_iterator(thrust::make_tuple(
-        mst_data.begin(), thrust::make_counting_iterator<int>(0)));
-    auto val2_dummy = thrust::make_zip_iterator(thrust::make_tuple(
-        thrust::make_constant_iterator<float>(0), thrust::make_counting_iterator<int>(0)));
-
     auto first_mst_to_remove = thrust::make_zip_iterator(thrust::make_tuple(
         mst_i_to_remove.begin(), mst_j_to_remove.begin()));
     auto last_mst_to_remove = thrust::make_zip_iterator(thrust::make_tuple(
@@ -345,16 +340,13 @@ bool filter_cycles(
     VectorType<int> mst_row_ids_valid(mst_row_ids.size());
     VectorType<int> mst_col_ids_valid(mst_col_ids.size());
     VectorType<float> mst_data_valid(mst_data.size());
-    VectorType<int> mst_valid_indices(mst_row_ids.size());
 
     auto first_mst_valid_key = thrust::make_zip_iterator(thrust::make_tuple(
         mst_row_ids_valid.begin(), mst_col_ids_valid.begin()));
-    auto first_mst_valid_val = thrust::make_zip_iterator(thrust::make_tuple(
-        mst_data_valid.begin(), mst_valid_indices.begin()));
 
     auto last_to_keep = thrust::set_difference_by_key(
         first_mst, last_mst, first_mst_to_remove, last_mst_to_remove,
-        first_mst_val, val2_dummy, first_mst_valid_key, first_mst_valid_val);
+        mst_data.begin(), thrust::make_constant_iterator<float>(0), first_mst_valid_key, mst_data_valid.begin());
 
     int num_valid_mst_edges = std::distance(first_mst_valid_key, last_to_keep.first);
     mst_row_ids_valid.resize(num_valid_mst_edges);
