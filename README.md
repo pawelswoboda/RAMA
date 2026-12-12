@@ -129,10 +129,10 @@ The presets set these options (explicit options on the command line override the
 
 All options with their defaults (see `--help` for the descriptions):
 - general: `-i`, `-o` (file for the node labels), `-s` (`PD`), `--only-lb`, `--max-time` (-1 = unlimited), `-v`
-- lower bound: `--max-cycle-length-lb` (5), `--num-dual-itr-lb` (40), `--num-outer-itr-dual` (1), `--pdhg-omega` (0.03), `--pdhg-restart-period` (250), `--pdhg-primal-cycles` (0 = off), `--pdhg-separators` (0 = off), `--pdhg-separator-radius` (4), `--pdhg-band-slack` (-1 = off), `--pdhg-band-max-dist` (0 = any), `--pdhg-band-sparse` (0 = all), `--pdhg-max-rows` (60000000), `--max-raw-triangles` (32000000), `--no-lifted-cut-constraints`
+- lower bound: `--max-cycle-length-lb` (5), `--num-dual-itr-lb` (40), `--num-outer-itr-dual` (1), `--pdhg-omega` (0.03), `--pdhg-restart-period` (250), `--pdhg-primal-cycles` (0 = off), `--pdhg-separators` (0 = off), `--pdhg-separator-radius` (4), `--pdhg-two-partitions` (0 = off), `--pdhg-band-slack` (-1 = off), `--pdhg-band-max-dist` (0 = any), `--pdhg-band-sparse` (0 = all), `--pdhg-max-rows` (60000000), `--max-raw-triangles` (32000000), `--no-lifted-cut-constraints`
 - contraction: `--max-cycle-length-primal` (4), `--num-dual-itr-primal` (20), `--pdhg-decode` (2), `--mean-multiplier-mm` (0.05), `--matching-thresh-crossover` (0.05), `--no-lifted-triangle-contraction`
 - local search: `--local-search-cycles` (0 = off), `--ls-multilevel`, `--local-search-rounds` (100)
-- fusion: `--fusion`, `--fusion-mbo` (8), `--fusion-mbo-rounds` (10), `--fusion-mbo-power` (4), `--fusion-random` (0), `--fusion-noise` (0.5), `--fusion-field` (0), `--fusion-field-amp` (0.3), `--fusion-field-iters` (10), `--fusion-orig`, `--fusion-lp-rounds` (0 = no LP rounding), `--fusion-lp-iter` (200), `--fusion-primal-cycles` (0)
+- fusion: `--fusion`, `--fusion-mbo` (8), `--fusion-mbo-rounds` (10), `--fusion-mbo-power` (4), `--fusion-random` (0), `--fusion-noise` (0.5), `--fusion-field` (0), `--fusion-field-amp` (0.3), `--fusion-field-iters` (10)
 
 - **Local search** (off by default):
 After contraction, the clustering can be refined by parallel node moves between clusters followed by greedy merging (`--local-search-cycles 5`), optionally moving whole groups of the contraction hierarchy first (`--ls-multilevel`). Local search never increases the energy and works for multicut and lifted multicut, on CPU and GPU. In Python, set `opts.local_search_cycles` and `opts.local_search_multilevel`.
