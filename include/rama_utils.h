@@ -181,26 +181,30 @@ inline VectorType<int> compute_offsets(const VectorType<int>& i, const int max_v
     return offsets;
 }
 
+// Normalize the edge directions (i < j), sort the edges by (i, j) and merge duplicate edges (their costs are summed).
+template<template<typename> class VectorType>
+inline void merge_duplicate_edges(VectorType<int>& i, VectorType<int>& j, VectorType<float>& costs)
+{
+    if (i.empty())
+        return;
+    sort_edge_nodes<VectorType>(i, j);
+    coo_sorting<VectorType>(i, j, costs);
+    VectorType<int> out_i(i.size()), out_j(j.size());
+    VectorType<float> out_costs(costs.size());
+    auto keys_in = thrust::make_zip_iterator(thrust::make_tuple(i.begin(), j.begin()));
+    auto keys_out = thrust::make_zip_iterator(thrust::make_tuple(out_i.begin(), out_j.begin()));
+    auto end = thrust::reduce_by_key(keys_in, keys_in + i.size(), costs.begin(), keys_out, out_costs.begin());
+    const size_t n = std::distance(keys_out, end.first);
+    out_i.resize(n); out_j.resize(n); out_costs.resize(n);
+    i = std::move(out_i);
+    j = std::move(out_j);
+    costs = std::move(out_costs);
+}
+
 template<template<typename> class VectorType>
 inline VectorType<int> compute_sanitized_graph(VectorType<int>& i, VectorType<int>& j, VectorType<float>& data)
 {
-    // Normalize edge directions and merge duplicate edges by summing costs.
-    sort_edge_nodes<VectorType>(i, j);
-
-    coo_sorting<VectorType>(i, j, data);
-    VectorType<int> out_i(i.size()), out_j(j.size());
-    VectorType<float> out_data(data.size());
-    auto keys_in = thrust::make_zip_iterator(thrust::make_tuple(i.begin(), j.begin()));
-    auto keys_out = thrust::make_zip_iterator(thrust::make_tuple(out_i.begin(), out_j.begin()));
-    auto end = thrust::reduce_by_key(keys_in, keys_in + i.size(),
-        data.begin(), keys_out, out_data.begin());
-    size_t num_unique_edges = std::distance(keys_out, end.first);
-    out_i.resize(num_unique_edges);
-    out_j.resize(num_unique_edges);
-    out_data.resize(num_unique_edges);
-    i = std::move(out_i);
-    j = std::move(out_j);
-    data = std::move(out_data);
+    merge_duplicate_edges<VectorType>(i, j, data);
 
     // Find unique node IDs in graph.
 
@@ -285,52 +289,13 @@ inline void sanitize_input_edges(
     VectorType<int>& base_i, VectorType<int>& base_j, VectorType<float>& base_costs,
     VectorType<int>& lifted_i, VectorType<int>& lifted_j, VectorType<float>& lifted_costs)
 {
-    // Step 1: Normalize edge directions so i < j
-    if (!base_i.empty())
-        sort_edge_nodes<VectorType>(base_i, base_j);
-    if (!lifted_i.empty())
-        sort_edge_nodes<VectorType>(lifted_i, lifted_j);
-
-    // Step 2: Dedup base edges (sort by (i,j), reduce_by_key to sum costs)
-    if (!base_i.empty())
-    {
-        coo_sorting<VectorType>(base_i, base_j, base_costs);
-        VectorType<int> out_i(base_i.size()), out_j(base_j.size());
-        VectorType<float> out_costs(base_costs.size());
-        auto keys_in = thrust::make_zip_iterator(thrust::make_tuple(base_i.begin(), base_j.begin()));
-        auto keys_out = thrust::make_zip_iterator(thrust::make_tuple(out_i.begin(), out_j.begin()));
-        auto end = thrust::reduce_by_key(keys_in, keys_in + base_i.size(),
-            base_costs.begin(), keys_out, out_costs.begin());
-        size_t n = std::distance(keys_out, end.first);
-        out_i.resize(n); out_j.resize(n); out_costs.resize(n);
-        base_i = std::move(out_i);
-        base_j = std::move(out_j);
-        base_costs = std::move(out_costs);
-    }
-
-    // Step 3: Dedup lifted edges
-    if (lifted_i.empty())
+    // Steps 1, 2: normalize the edge directions and merge duplicate edges within each list
+    merge_duplicate_edges<VectorType>(base_i, base_j, base_costs);
+    merge_duplicate_edges<VectorType>(lifted_i, lifted_j, lifted_costs);
+    if (base_i.empty() || lifted_i.empty())
         return;
 
-    {
-        coo_sorting<VectorType>(lifted_i, lifted_j, lifted_costs);
-        VectorType<int> out_i(lifted_i.size()), out_j(lifted_j.size());
-        VectorType<float> out_costs(lifted_costs.size());
-        auto keys_in = thrust::make_zip_iterator(thrust::make_tuple(lifted_i.begin(), lifted_j.begin()));
-        auto keys_out = thrust::make_zip_iterator(thrust::make_tuple(out_i.begin(), out_j.begin()));
-        auto end = thrust::reduce_by_key(keys_in, keys_in + lifted_i.size(),
-            lifted_costs.begin(), keys_out, out_costs.begin());
-        size_t n = std::distance(keys_out, end.first);
-        out_i.resize(n); out_j.resize(n); out_costs.resize(n);
-        lifted_i = std::move(out_i);
-        lifted_j = std::move(out_j);
-        lifted_costs = std::move(out_costs);
-    }
-
-    if (base_i.empty())
-        return;
-
-    // Step 4: Find lifted edges that overlap with base edges
+    // Step 3: find the lifted edges that overlap with base edges
     auto base_keys_begin = thrust::make_zip_iterator(thrust::make_tuple(base_i.begin(), base_j.begin()));
     auto base_keys_end = thrust::make_zip_iterator(thrust::make_tuple(base_i.end(), base_j.end()));
     auto lifted_keys_begin = thrust::make_zip_iterator(thrust::make_tuple(lifted_i.begin(), lifted_j.begin()));
@@ -344,7 +309,7 @@ inline void sanitize_input_edges(
     if (num_overlapping == 0)
         return;
 
-    // Step 5: Add matched lifted costs to corresponding base edges
+    // add their costs to the corresponding base edges
     VectorType<int> positions(lifted_i.size());
     thrust::lower_bound(base_keys_begin, base_keys_end,
         lifted_keys_begin, lifted_keys_end, positions.begin());
@@ -358,7 +323,7 @@ inline void sanitize_input_edges(
             thrust::raw_pointer_cast(positions.data()),
             thrust::raw_pointer_cast(overlap_flags.data())});
 
-    // Step 6: Remove overlapping edges from lifted
+    // and remove them from the lifted edges
     size_t num_remaining = lifted_i.size() - num_overlapping;
     VectorType<int> new_li(num_remaining), new_lj(num_remaining);
     VectorType<float> new_lc(num_remaining);
