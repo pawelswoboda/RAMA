@@ -275,7 +275,7 @@ struct pdhg_lp {
     bool verbose = false;
     // Edges (variables), sorted by key (i << 32 | j, i < j).
     VectorType<long long> ekey;
-    VectorType<float> c, x, x0, xt, g;           // g = c + A^T y, x0 anchor, xt = T(x)
+    VectorType<float> c, x, x0, xr, g;           // g = c + A^T y, x0 anchor, xr = 2 T(x) - x
     // 1 for the chords of primal cycles: LP variables only, left out of the separation and output graphs
     VectorType<int> hidden;
     // Rows in CSR; entries are edge indices with the coefficient (+-1) as sign (pdhg_detail::sidx / ssign), mapped
@@ -1307,7 +1307,7 @@ void pdhg_lp<VectorType>::rebuild()
     const int* ro_ptr = thrust::raw_pointer_cast(row_offsets.data());
     thrust::transform(thrust::make_counting_iterator(0), thrust::make_counting_iterator(r), sigma.begin(),
         [ro_ptr, w] PDHG_HOST_DEVICE (const int k) { return w / (float)(ro_ptr[k + 1] - ro_ptr[k]); });
-    xt = VectorType<float>(m);
+    xr = VectorType<float>(m);
 }
 
 template<template<typename> class VectorType>
@@ -1357,21 +1357,20 @@ bool pdhg_lp<VectorType>::iterate(const int k, double* best_lb)
     }
     const int m = num_edges(), r = num_rows();
     const float w = (float)(k + 1) / (float)(k + 2);
-    {   // primal step x_T = proj(x - tau g)
+    {   // primal step x_T = proj(x - tau g), reflected: x_R = 2 x_T - x
         const float* x_ptr = thrust::raw_pointer_cast(x.data());
         const float* g_ptr = thrust::raw_pointer_cast(g.data());
         const float* t_ptr = thrust::raw_pointer_cast(tau.data());
-        float* xt_ptr = thrust::raw_pointer_cast(xt.data());
+        float* xr_ptr = thrust::raw_pointer_cast(xr.data());
         thrust::for_each(thrust::make_counting_iterator(0), thrust::make_counting_iterator(m),
-            [x_ptr, g_ptr, t_ptr, xt_ptr] PDHG_HOST_DEVICE (const int e) {
-                xt_ptr[e] = fminf(1.0f, fmaxf(0.0f, x_ptr[e] - t_ptr[e] * g_ptr[e]));
+            [x_ptr, g_ptr, t_ptr, xr_ptr] PDHG_HOST_DEVICE (const int e) {
+                xr_ptr[e] = 2.0f * fminf(1.0f, fmaxf(0.0f, x_ptr[e] - t_ptr[e] * g_ptr[e])) - x_ptr[e];
             });
     }
-    {   // dual step y_T = max(0, y + sigma (A (2 x_T - x) - b)), then the Halpern update of y
+    {   // dual step y_T = max(0, y + sigma (A x_R - b)), then the Halpern update of y
         float* y_ptr = thrust::raw_pointer_cast(y.data());
         const float* y0_ptr = thrust::raw_pointer_cast(y0.data());
-        const float* x_ptr = thrust::raw_pointer_cast(x.data());
-        const float* xt_ptr = thrust::raw_pointer_cast(xt.data());
+        const float* xr_ptr = thrust::raw_pointer_cast(xr.data());
         const float* s_ptr = thrust::raw_pointer_cast(sigma.data());
         const float* b_ptr = thrust::raw_pointer_cast(b.data());
         const int* ro_ptr = thrust::raw_pointer_cast(row_offsets.data());
@@ -1382,7 +1381,7 @@ bool pdhg_lp<VectorType>::iterate(const int k, double* best_lb)
                 for (int p = ro_ptr[q]; p < ro_ptr[q + 1]; ++p)
                 {
                     const int e = pdhg_detail::sidx(ee_ptr[p]);
-                    s += pdhg_detail::ssign(ee_ptr[p]) * (2.0f * xt_ptr[e] - x_ptr[e]);
+                    s += pdhg_detail::ssign(ee_ptr[p]) * xr_ptr[e];
                 }
                 const float yt = fmaxf(0.0f, y_ptr[q] + s_ptr[q] * s);
                 y_ptr[q] = fmaxf(0.0f, w * (2.0f * yt - y_ptr[q]) + (1.0f - w) * y0_ptr[q]);
@@ -1391,10 +1390,10 @@ bool pdhg_lp<VectorType>::iterate(const int k, double* best_lb)
     {   // Halpern update of x
         float* x_ptr = thrust::raw_pointer_cast(x.data());
         const float* x0_ptr = thrust::raw_pointer_cast(x0.data());
-        const float* xt_ptr = thrust::raw_pointer_cast(xt.data());
+        const float* xr_ptr = thrust::raw_pointer_cast(xr.data());
         thrust::for_each(thrust::make_counting_iterator(0), thrust::make_counting_iterator(m),
-            [x_ptr, x0_ptr, xt_ptr, w] PDHG_HOST_DEVICE (const int e) {
-                x_ptr[e] = fminf(1.0f, fmaxf(0.0f, w * (2.0f * xt_ptr[e] - x_ptr[e]) + (1.0f - w) * x0_ptr[e]));
+            [x_ptr, x0_ptr, xr_ptr, w] PDHG_HOST_DEVICE (const int e) {
+                x_ptr[e] = fminf(1.0f, fmaxf(0.0f, w * xr_ptr[e] + (1.0f - w) * x0_ptr[e]));
             });
     }
     return improved;
