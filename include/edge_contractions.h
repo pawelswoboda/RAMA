@@ -133,29 +133,18 @@ void expand_frontier(
         return;
 
     const VectorType<int> mst_row_offsets = compute_offsets<VectorType>(mst_row_ids, num_nodes - 1);
-    const VectorType<int> mst_node_degrees = offsets_to_degrees<VectorType>(mst_row_offsets);
-    assert(mst_node_degrees.size() == (size_t)num_nodes);
 
-    // Get degree for each frontier node
-    VectorType<int> v_frontier_num_neighbours(f.size());
-    thrust::gather(f.nodes.begin(), f.nodes.end(), mst_node_degrees.begin(), v_frontier_num_neighbours.begin());
-
-    // Subtract 1 for parent (except for seeds where parent == -1)
+    // Output offsets: every frontier node expands to its MST neighbours except its parent (seeds have parent -1)
+    VectorType<int> v_frontier_offsets(f.size() + 1, 0);
     {
-        const int* parent_ptr = thrust::raw_pointer_cast(f.parent_nodes.data());
-        int* degree_ptr = thrust::raw_pointer_cast(v_frontier_num_neighbours.data());
-        const int n = f.size();
-        thrust::for_each(
-            thrust::make_counting_iterator(0),
-            thrust::make_counting_iterator(n),
-            [parent_ptr, degree_ptr] EC_HOST_DEVICE (int idx) {
-                if (parent_ptr[idx] != -1)
-                    degree_ptr[idx]--;
+        const int* row_offsets_ptr = thrust::raw_pointer_cast(mst_row_offsets.data());
+        thrust::transform(f.nodes.begin(), f.nodes.end(), f.parent_nodes.begin(), v_frontier_offsets.begin(),
+            [row_offsets_ptr] EC_HOST_DEVICE (const int v, const int parent) {
+                return row_offsets_ptr[v + 1] - row_offsets_ptr[v] - (parent != -1 ? 1 : 0);
             });
     }
-
-    VectorType<int> v_frontier_offsets = degrees_to_offsets<VectorType>(v_frontier_num_neighbours);
-    const int num_expansions = v_frontier_offsets[v_frontier_offsets.size() - 1];
+    thrust::exclusive_scan(v_frontier_offsets.begin(), v_frontier_offsets.end(), v_frontier_offsets.begin());
+    const int num_expansions = v_frontier_offsets[f.size()];
 
     VectorType<int> expanded_frontier(num_expansions);
     VectorType<int> expanded_rep_edges(num_expansions);

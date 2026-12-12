@@ -8,7 +8,6 @@
 #include <thrust/host_vector.h>
 #include <thrust/gather.h>
 #include <thrust/iterator/discard_iterator.h>
-#include <thrust/adjacent_difference.h>
 #include <thrust/iterator/constant_iterator.h>
 #include <thrust/remove.h>
 #include <thrust/unique.h>
@@ -77,23 +76,6 @@ inline std::tuple<VectorType<int>, VectorType<int>, VectorType<float>> to_undire
     thrust::copy(costs.begin(), costs.end(), costs_u.begin());
     thrust::copy(costs.begin(), costs.end(), costs_u.begin() + n);
     return {row_ids_u, col_ids_u, costs_u};
-}
-
-template<template<typename> class VectorType>
-inline VectorType<int> offsets_to_degrees(const VectorType<int>& offsets)
-{
-    VectorType<int> degrees(offsets.size());
-    thrust::adjacent_difference(offsets.begin(), offsets.end(), degrees.begin());
-    return VectorType<int>(degrees.begin() + 1, degrees.end());
-}
-
-template<template<typename> class VectorType>
-inline VectorType<int> degrees_to_offsets(const VectorType<int>& degrees)
-{
-    VectorType<int> offsets(degrees.size() + 1);
-    thrust::exclusive_scan(degrees.begin(), degrees.end(), offsets.begin());
-    offsets[offsets.size() - 1] = offsets[offsets.size() - 2] + degrees[degrees.size() - 1];
-    return offsets;
 }
 
 template<template<typename> class VectorType>
