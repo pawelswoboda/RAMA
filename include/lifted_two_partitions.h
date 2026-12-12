@@ -338,9 +338,9 @@ LpRows<VectorType> find_lifted_two_partition_rows(const Graph<VectorType>& X,
     {
         const tables t = d;
         const int max_rim = max_clique >= 4 ? 3 : 2;
-        collect_candidates(n, hub_candidates_of{t, max_rim}, cand);
+        collect_candidates<VectorType>(n, hub_candidates_of{t, max_rim}, cand);
         if (max_clique >= 5)
-            collect_candidates(m, pair_candidates_of{t}, cand);
+            collect_candidates<VectorType>(m, pair_candidates_of{t}, cand);
     }
     const int nc = cand.size();
     if (verbose)
