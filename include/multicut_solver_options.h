@@ -50,7 +50,6 @@ struct multicut_solver_options {
     bool verbose = false;
     bool sanitize_graph = false;
     bool use_lifted_cut_constraints = true;
-    bool lifted_matching = false;
     bool lifted_triangle_contraction = true;
     int local_search_cycles = 0;
     int local_search_rounds = 100;
@@ -192,9 +191,6 @@ struct multicut_solver_options {
         app.add_flag("--lifted-cut-constraints,!--no-lifted-cut-constraints",
             use_lifted_cut_constraints,
             "Use lifted cut constraints when lifted edges are present (default: on)")
-            ->group("Solver");
-        app.add_flag("--lifted-matching,!--no-lifted-matching", lifted_matching,
-            "Use matching contraction also on lifted instances (default: off, MST only)")
             ->group("Solver");
         app.add_flag("--lifted-triangle-contraction,!--no-lifted-triangle-contraction",
             lifted_triangle_contraction,
@@ -356,7 +352,6 @@ struct multicut_solver_options {
             ", max_time_sec: " + std::to_string(max_time_sec) +
             ", sanitize_graph: " + std::to_string(sanitize_graph) +
             ", use_lifted_cut_constraints: " + std::to_string(use_lifted_cut_constraints) +
-            ", lifted_matching: " + std::to_string(lifted_matching) +
             ", lifted_triangle_contraction: " + std::to_string(lifted_triangle_contraction) +
             ", local_search_cycles: " + std::to_string(local_search_cycles) +
             ", local_search_rounds: " + std::to_string(local_search_rounds) +

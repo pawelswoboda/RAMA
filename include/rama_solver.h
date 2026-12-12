@@ -182,8 +182,7 @@ VectorType<int> contraction_loop(Graph<VectorType>& base_G, Graph<VectorType>& l
     // (BSDS LMC, 20 instances: sum of energies -220.8k vs -281.9k for P).
     // is_lifted must come from the input: after the dual solve lifted_G also
     // holds triangulation chords, even for plain multicut.
-    bool try_matching = opts.matching_thresh_crossover_ratio <= 1.0 &&
-        (!is_lifted || opts.lifted_matching);
+    bool try_matching = opts.matching_thresh_crossover_ratio <= 1.0 && !is_lifted;
 
     for (size_t iter = 0; base_G.num_directed_edges() > 0; ++iter)
     {
