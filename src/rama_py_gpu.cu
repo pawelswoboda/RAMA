@@ -1,11 +1,6 @@
-#include <vector>
-#include <tuple>
-#include <chrono>
 #include <pybind11/pybind11.h>
 #include <pybind11/stl.h>
-#include "rama_solver.h"
-#include "multicut_solver_options.h"
-#include "rama_utils.h"
+#include "rama_front_end.h"
 #include "rama_py_backend.h"
 
 #ifdef WITH_TORCH
@@ -18,34 +13,6 @@
 #endif
 
 namespace py=pybind11;
-
-static std::tuple<thrust::device_vector<int>, double, std::vector<std::vector<int>>>
-solve_gpu(thrust::device_vector<int>&& i_gpu, thrust::device_vector<int>&& j_gpu,
-          thrust::device_vector<float>&& costs_gpu, const multicut_solver_options& opts,
-          const rama_py_lifted& lifted = {})
-{
-    thrust::device_vector<int> li_gpu(lifted.i.begin(), lifted.i.end());
-    thrust::device_vector<int> lj_gpu(lifted.j.begin(), lifted.j.end());
-    thrust::device_vector<float> lc_gpu(lifted.costs.begin(), lifted.costs.end());
-    thrust::device_vector<int> sanitized_node_ids;
-    if (!li_gpu.empty())
-        sanitize_input_edges<thrust::device_vector>(i_gpu, j_gpu, costs_gpu, li_gpu, lj_gpu, lc_gpu);
-    else if (opts.sanitize_graph)
-        sanitized_node_ids = compute_sanitized_graph<thrust::device_vector>(i_gpu, j_gpu, costs_gpu);
-    else
-        sort_edge_nodes<thrust::device_vector>(i_gpu, j_gpu);
-
-    DeviceGraph G(std::move(i_gpu), std::move(j_gpu), std::move(costs_gpu));
-    DeviceGraph lifted_G;
-    if (!li_gpu.empty())
-        lifted_G = DeviceGraph(std::move(li_gpu), std::move(lj_gpu), std::move(lc_gpu));
-    auto [node_mapping, lb, timeline] = rama_solver<thrust::device_vector>(G, lifted_G, opts);
-
-    if (opts.sanitize_graph)
-        node_mapping = desanitize_node_labels<thrust::device_vector>(node_mapping, sanitized_node_ids);
-
-    return {std::move(node_mapping), lb, std::move(timeline)};
-}
 
 bool rama_gpu_available()
 {
@@ -63,19 +30,15 @@ rama_py_result rama_solve_gpu(const std::vector<int>& i, const std::vector<int>&
                               const rama_py_lifted& lifted)
 {
     initialize_gpu(opts.verbose);
-    thrust::device_vector<int> i_gpu(i.begin(), i.end());
-    thrust::device_vector<int> j_gpu(j.begin(), j.end());
-    thrust::device_vector<float> costs_gpu(costs.begin(), costs.end());
-
-    auto start = std::chrono::steady_clock::now();
-    auto [node_mapping, lb, timeline] = solve_gpu(std::move(i_gpu), std::move(j_gpu),
-                                                   std::move(costs_gpu), opts, lifted);
-    auto end = std::chrono::steady_clock::now();
-    int dur = std::chrono::duration_cast<std::chrono::milliseconds>(end - start).count();
-
+    auto [node_mapping, lb, timeline, ms] = rama_solve_edge_lists<thrust::device_vector>(
+        thrust::device_vector<int>(i.begin(), i.end()), thrust::device_vector<int>(j.begin(), j.end()),
+        thrust::device_vector<float>(costs.begin(), costs.end()),
+        thrust::device_vector<int>(lifted.i.begin(), lifted.i.end()),
+        thrust::device_vector<int>(lifted.j.begin(), lifted.j.end()),
+        thrust::device_vector<float>(lifted.costs.begin(), lifted.costs.end()), opts);
     std::vector<int> h_node_mapping(node_mapping.size());
     thrust::copy(node_mapping.begin(), node_mapping.end(), h_node_mapping.begin());
-    return {std::move(h_node_mapping), lb, dur, std::move(timeline)};
+    return {std::move(h_node_mapping), lb, ms, std::move(timeline)};
 }
 
 #ifdef WITH_TORCH
@@ -106,7 +69,8 @@ std::vector<torch::Tensor> rama_torch(
     thrust::device_vector<int> j(_j.data_ptr<int32_t>(), _j.data_ptr<int32_t>() + _j.size(0));
     thrust::device_vector<float> costs(_costs.data_ptr<float>(), _costs.data_ptr<float>() + _costs.size(0));
 
-    auto [node_mapping, lb, timeline] = solve_gpu(std::move(i), std::move(j), std::move(costs), opts);
+    auto [node_mapping, lb, timeline, ms] = rama_solve_edge_lists<thrust::device_vector>(
+        std::move(i), std::move(j), std::move(costs), {}, {}, {}, opts);
 
     torch::Tensor node_mapping_torch = at::empty({long(node_mapping.size())}, _i.options());
     thrust::copy(node_mapping.begin(), node_mapping.end(), node_mapping_torch.data_ptr<int32_t>());
@@ -126,8 +90,8 @@ std::vector<std::vector<int>> rama_cuda_gpu_pointers(const int* const i, const i
     thrust::device_vector<int> j_thrust(j, j + num_edges);
     thrust::device_vector<float> costs_thrust(edge_costs, edge_costs + num_edges);
 
-    auto [node_mapping, lb, timeline] = solve_gpu(std::move(i_thrust), std::move(j_thrust),
-                                                   std::move(costs_thrust), opts);
+    auto [node_mapping, lb, timeline, ms] = rama_solve_edge_lists<thrust::device_vector>(
+        std::move(i_thrust), std::move(j_thrust), std::move(costs_thrust), {}, {}, {}, opts);
     thrust::copy(node_mapping.begin(), node_mapping.end(), node_labels);
     return timeline;
 }
