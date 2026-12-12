@@ -50,53 +50,6 @@ inline void initialize_gpu(bool verbose = false)
 }
 #endif // __CUDACC__
 
-template<typename ROW_ITERATOR, typename COL_ITERATOR>
-std::tuple<thrust::device_vector<int>, thrust::device_vector<int>> to_undirected(
-        ROW_ITERATOR row_id_begin, ROW_ITERATOR row_id_end,
-        COL_ITERATOR col_id_begin, COL_ITERATOR col_id_end)
-{
-    assert(std::distance(row_id_begin, row_id_end) == std::distance(col_id_begin, col_id_end));
-
-    const size_t nr_edges = std::distance(row_id_begin, row_id_end);
-    thrust::device_vector<int> row_ids_u(2 * nr_edges);
-    thrust::device_vector<int> col_ids_u(2 * nr_edges);
-
-    thrust::copy(row_id_begin, row_id_end, row_ids_u.begin());
-    thrust::copy(row_id_begin, row_id_end, col_ids_u.begin() + nr_edges);
-
-    thrust::copy(col_id_begin, col_id_end, col_ids_u.begin());
-    thrust::copy(col_id_begin, col_id_end, row_ids_u.begin() + nr_edges);
-
-    return {row_ids_u, col_ids_u};
-}
-
-
-template<typename ROW_ITERATOR, typename COL_ITERATOR, typename DATA_ITERATOR>
-std::tuple<thrust::device_vector<int>, thrust::device_vector<int>, thrust::device_vector<float>> to_undirected(
-        ROW_ITERATOR row_id_begin, ROW_ITERATOR row_id_end,
-        COL_ITERATOR col_id_begin, COL_ITERATOR col_id_end,
-        DATA_ITERATOR data_begin, DATA_ITERATOR data_end)
-{
-    assert(std::distance(data_begin, data_end) == std::distance(col_id_begin, col_id_end));
-    assert(std::distance(data_begin, data_end) == std::distance(row_id_begin, row_id_end));
-
-    const size_t nr_edges = std::distance(data_begin, data_end);
-    thrust::device_vector<int> col_ids_u(2 * nr_edges);
-    thrust::device_vector<int> row_ids_u(2 * nr_edges);
-    thrust::device_vector<float> costs_u(2 * nr_edges);
-
-    thrust::copy(row_id_begin, row_id_end, row_ids_u.begin());
-    thrust::copy(row_id_begin, row_id_end, col_ids_u.begin() + nr_edges);
-
-    thrust::copy(col_id_begin, col_id_end, col_ids_u.begin());
-    thrust::copy(col_id_begin, col_id_end, row_ids_u.begin() + nr_edges);
-
-    thrust::copy(data_begin, data_end, costs_u.begin());
-    thrust::copy(data_begin, data_end, costs_u.begin() + nr_edges);
-
-    return {row_ids_u, col_ids_u, costs_u};
-}
-
 template<template<typename> class VectorType>
 inline std::tuple<VectorType<int>, VectorType<int>> to_undirected(const VectorType<int>& i, const VectorType<int>& j)
 {
@@ -216,18 +169,6 @@ struct map_values_func
     }
 };
 
-
-template<template<typename> class VectorType>
-inline void coo_sorting(VectorType<int>& i, VectorType<int>& j, VectorType<int>& k)
-{
-    assert(i.size() == j.size());
-    assert(i.size() == k.size());
-
-    auto first = thrust::make_zip_iterator(thrust::make_tuple(i.begin(), j.begin(), k.begin()));
-    auto last = thrust::make_zip_iterator(thrust::make_tuple(i.end(), j.end(), k.end()));
-
-    thrust::sort(first, last);
-}
 
 template<template<typename> class VectorType>
 inline void coo_sorting(VectorType<int>& i, VectorType<int>& j)
