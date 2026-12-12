@@ -89,32 +89,6 @@ struct multicut_solver_options {
         apply_solver_type(solver_type);
     }
 
-    multicut_solver_options(
-        const int _max_cycle_length_lb,
-        const int _num_dual_itr_lb,
-        const int _max_cycle_length_primal,
-        const int _num_dual_itr_primal,
-        const int _num_outer_itr_dual,
-        const float _mean_multiplier_mm,
-        const float _matching_thresh_crossover_ratio,
-        const float /* formerly tri_memory_factor, ignored */,
-        const bool _only_compute_lb,
-        const int _max_time_sec,
-        const bool _dump_timeline = false,
-        const bool _sanitize_graph = false) :
-        max_cycle_length_lb(_max_cycle_length_lb),
-        num_dual_itr_lb(_num_dual_itr_lb),
-        max_cycle_length_primal(_max_cycle_length_primal),
-        num_dual_itr_primal(_num_dual_itr_primal),
-        num_outer_itr_dual(_num_outer_itr_dual),
-        mean_multiplier_mm(_mean_multiplier_mm),
-        matching_thresh_crossover_ratio(_matching_thresh_crossover_ratio),
-        only_compute_lb(_only_compute_lb),
-        max_time_sec(_max_time_sec),
-        dump_timeline(_dump_timeline),
-        sanitize_graph(_sanitize_graph)
-    {}
-
     int from_cl(int argc, char** argv) {
         CLI::App app{
             "RAMA: Rapid Algorithm for Multicut Problem\n"
@@ -370,11 +344,6 @@ struct multicut_solver_options {
             ", fusion_mbo_rounds: " + std::to_string(fusion_mbo_rounds) +
             ", fusion_mbo_power: " + std::to_string(fusion_mbo_power) +
             ", verbose: " + std::to_string(verbose) + "\n";
-    }
-
-    void print() const
-    {
-        std::cout<<this->get_string();
     }
 
 private:

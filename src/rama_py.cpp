@@ -82,9 +82,6 @@ PYBIND11_MODULE(rama_py, m) {
     py::class_<multicut_solver_options>(m, "multicut_solver_options")
         .def(py::init<>())
         .def(py::init<const std::string&>())
-        .def(py::init<const int&, const int&, const int&, const int&, const int&,
-                const float&, const float&, const float&,
-                const bool&, const int&, const bool&>())
         .def_readwrite("max_cycle_length_lb", &multicut_solver_options::max_cycle_length_lb)
         .def_readwrite("num_dual_itr_lb", &multicut_solver_options::num_dual_itr_lb)
         .def_readwrite("max_cycle_length_primal", &multicut_solver_options::max_cycle_length_primal)
