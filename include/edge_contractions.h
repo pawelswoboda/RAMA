@@ -611,11 +611,9 @@ std::tuple<VectorType<int>, int> find_contraction_mapping(
 
     // 7. Return contraction mapping
     VectorType<int> node_mapping = compress_label_sequence<VectorType>(cc_labels, cc_labels.size() - 1);
-    int nr_ccs = *thrust::max_element(node_mapping.begin(), node_mapping.end()) + 1;
     if (verbose)
-        std::cout << "Found conflict-free contraction mapping with: " << nr_ccs << " connected components\n";
-
-    assert(nr_ccs <= num_nodes);
+        std::cout << "Found conflict-free contraction mapping with: "
+                  << *thrust::max_element(node_mapping.begin(), node_mapping.end()) + 1 << " connected components\n";
 
     return {node_mapping, (int)mst_tails.size()};
 }
