@@ -96,7 +96,7 @@ RAMA normally expects that:
 1. Node indices always start from 0 and there are no missing node indices. For example on a graph with 1000 nodes, the node indices should be in [0, 999].
 2. There are no duplicate edges.
 
-The C++ CLI always accepts such graphs: duplicate edges are merged (their costs are summed, also those of a lifted edge parallel to a base edge) and nodes without edges become clusters of their own. In the python interface set `opts.sanitize_graph = True` for such graphs: duplicate edges are merged in the same way and the output node labels are computed for all nodes of the input graph, where nodes without edges have label -1. Also see [this issue](https://github.com/pawelswoboda/RAMA/issues/26#issuecomment-1029949689) for more discussion.
+Graphs that violate this are accepted as well, by the C++ CLI and the python interface: duplicate edges are merged (their costs are summed, also those of a lifted edge parallel to a base edge) and nodes without edges become clusters of their own. With `opts.sanitize_graph = True` (python interface, multicut only) the nodes without edges are left out of the problem and get the label -1. Also see [this issue](https://github.com/pawelswoboda/RAMA/issues/26#issuecomment-1029949689) for more discussion.
 ### Parameters:
 The default set of parameters are defined [here](include/multicut_solver_options.h) which correspond to algorithm `PD` from the paper. This algorithm offers best compute time versus solution quality trade-off.  Parameters for other variants are:
 
