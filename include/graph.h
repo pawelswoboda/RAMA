@@ -295,17 +295,12 @@ void Graph<VectorType>::init(const bool is_sorted, const bool is_symmetric)
     assert(!has_duplicate_edges(tails_.begin(), tails_.end(), heads_.begin(), heads_.end()));
     if (!is_symmetric) {
         assert(is_single_orientation(tails_.begin(), tails_.end(), heads_.begin(), heads_.end()));
-        ensure_symmetric();
-    }
-
-    if (is_sorted) {
-        assert(thrust::is_sorted(tails_.begin(), tails_.end()));
-        assert(thrust::is_sorted(thrust::make_zip_iterator(thrust::make_tuple(tails_.begin(), heads_.begin())),
-                                 thrust::make_zip_iterator(thrust::make_tuple(tails_.end(), heads_.end()))));
-    } else {
+        ensure_symmetric();   // sorts
+    } else if (!is_sorted) {
         coo_sort(tails_, heads_, costs_);
-        assert(thrust::is_sorted(tails_.begin(), tails_.end()));
     }
+    assert(thrust::is_sorted(thrust::make_zip_iterator(thrust::make_tuple(tails_.begin(), heads_.begin())),
+                             thrust::make_zip_iterator(thrust::make_tuple(tails_.end(), heads_.end()))));
 
     // Compute num_nodes from data if not provided
     if (num_nodes_ == 0) {
