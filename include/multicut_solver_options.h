@@ -43,6 +43,9 @@ struct multicut_solver_options {
     int pdhg_separator_radius = 4;
     bool only_compute_lb = false;
     int max_time_sec = -1;
+    // dump_timeline and sanitize_graph are for the Python interface only (the CLI does not output the timeline and
+    // always merges duplicate edges): record the clustering after every contraction step; merge duplicate edges
+    // and compress the node ids of graphs with isolated nodes (their labels are -1).
     bool dump_timeline = false;
     bool verbose = false;
     bool sanitize_graph = false;
@@ -186,9 +189,6 @@ struct multicut_solver_options {
         app.add_option("--max-time", max_time_sec,
             "Time limit in seconds (-1 = unlimited)")
             ->group("Solver");
-        app.add_flag("--sanitize-graph", sanitize_graph,
-            "Handle graphs with isolated nodes (labels will be -1 for those)")
-            ->group("Solver");
         app.add_flag("--lifted-cut-constraints,!--no-lifted-cut-constraints",
             use_lifted_cut_constraints,
             "Use lifted cut constraints when lifted edges are present (default: on)")
@@ -320,9 +320,6 @@ struct multicut_solver_options {
         // --- Debug ---
         app.add_flag("-v,--verbose", verbose,
             "Print detailed solver progress")
-            ->group("Debug");
-        app.add_flag("--dump-timeline", dump_timeline,
-            "Record clustering at each contraction step (slow)")
             ->group("Debug");
 
         try {

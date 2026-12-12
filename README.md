@@ -51,14 +51,24 @@ i_n j_n cost_n
 ```
 which corresponds to a graph with `N` edges. Where `i` and `j` should be vertex indices and `cost` is a floating point number. Positive costs implies that the nodes are similar and thus would prefer to be in same component and viceversa.
 
+Lifted multicut instances list the lifted edges after a line `LIFTED` (the first line may also be `LIFTED MULTICUT`). Every cluster of the result is connected in the graph of the base edges; lifted edges only contribute their costs:
+```
+MULTICUT
+i_1 j_1 cost_1
+...
+LIFTED
+u_1 v_1 cost_1
+...
+```
+
 Run with the GPU solver:
 ```bash
-./rama_text_input_gpu -f <PATH_TO_MULTICUT_INSTANCE>
+./rama_text_input_gpu -i <PATH_TO_MULTICUT_INSTANCE>
 ```
 
 Or with the CPU solver (no GPU required):
 ```bash
-./rama_text_input_cpu -f <PATH_TO_MULTICUT_INSTANCE>
+./rama_text_input_cpu -i <PATH_TO_MULTICUT_INSTANCE>
 ```
 
 ### Python solver:
@@ -80,8 +90,7 @@ RAMA normally expects that:
 1. Node indices always start from 0 and there are no missing node indices. For example on a graph with 1000 nodes, the node indices should be in [0, 999].
 2. There are no duplicate edges.
 
-If this is not the case with the input graph then use the option `--sanitize_graph` (for C++ CLI) and `opts.sanitize_graph = True` for python interface.
-Note that the output node labels would be computed for all nodes in the input graph (where nodes without edges will have label -1). Duplicate edges will be removed in a non-deterministic order. Also see [this issue](https://github.com/pawelswoboda/RAMA/issues/26#issuecomment-1029949689) for more discussion.
+The C++ CLI always accepts such graphs: duplicate edges are merged (their costs are summed, also those of a lifted edge parallel to a base edge) and nodes without edges become clusters of their own. In the python interface set `opts.sanitize_graph = True` for such graphs: duplicate edges are merged in the same way and the output node labels are computed for all nodes of the input graph, where nodes without edges have label -1. Also see [this issue](https://github.com/pawelswoboda/RAMA/issues/26#issuecomment-1029949689) for more discussion.
 ### Parameters:
 The default set of parameters are defined [here](include/multicut_solver_options.h) which correspond to algorithm `PD` from the paper. This algorithm offers best compute time versus solution quality trade-off.  Parameters for other variants are:
 
