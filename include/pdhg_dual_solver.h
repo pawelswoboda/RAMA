@@ -283,6 +283,9 @@ struct pdhg_lp {
     VectorType<int> row_offsets;
     VectorType<int> ent_edge;
     VectorType<float> b, y, y0, y_best;
+    // Sleeping rows (asleep[r] = 1) stay in the LP but are left out of the iterations, with y = 0 (update_sleep);
+    // awake lists the other rows, the column structure holds their entries only.
+    VectorType<int> asleep, awake;
     // Column structure: entries ordered by edge, with their rows (coefficient as sign as above).
     VectorType<int> col_offsets, col_row;
     VectorType<float> tau, sigma;
@@ -322,6 +325,7 @@ struct pdhg_lp {
     VectorType<float> sep_values() const;   // < 1/2 joined, >= 1/2 cut, NaN neither
     int add_band_stars(const pdhg_band_options& band, const int round);
     int prune_hidden_triangles();
+    int update_sleep();
     void rebuild();
     void compute_reduced_costs(const VectorType<float>& yv);
     double bound_of(const VectorType<float>& yv);
@@ -417,6 +421,7 @@ void pdhg_lp<VectorType>::add_rows(const VectorType<long long>& keys, const Vect
     y.resize(old_rows + new_rows, 0.0f);
     y0.resize(old_rows + new_rows, 0.0f);
     y_best.resize(old_rows + new_rows, 0.0f);
+    asleep.resize(old_rows + new_rows, 0);
 }
 
 // Three cycle inequalities per new triangle. Returns the number of new triangles.
@@ -1235,6 +1240,9 @@ int pdhg_lp<VectorType>::prune_hidden_triangles()
             thrust::swap(v, nv);
         };
         compact(b); compact(y); compact(y0); compact(y_best);
+        VectorType<int> na(kept_rows);
+        thrust::copy_if(asleep.begin(), asleep.end(), keep_row.begin(), na.begin(), [] PDHG_HOST_DEVICE (const int v) { return v != 0; });
+        thrust::swap(asleep, na);
     }
     // hidden variables without entries
     {
@@ -1271,16 +1279,53 @@ int pdhg_lp<VectorType>::prune_hidden_triangles()
     return nd + nsd;
 }
 
-// Maps row entries to edge indices, builds the column structure and the step sizes.
+// Rows the iterations can do without sleep: a row with y = y_best = 0 that the primal iterate satisfies strictly
+// (A x < b) sleeps, all other rows are awake; so a sleeping row wakes as soon as x violates it or makes it tight.
+// Only a third of the rows of a round have a positive multiplier, while nearly every triangle has one such row, so
+// that removing whole inactive triangles frees little. Returns the number of sleeping rows; call rebuild() afterwards.
+template<template<typename> class VectorType>
+int pdhg_lp<VectorType>::update_sleep()
+{
+    const float* y_ptr = thrust::raw_pointer_cast(y.data());
+    const float* yb_ptr = thrust::raw_pointer_cast(y_best.data());
+    const float* x_ptr = thrust::raw_pointer_cast(x.data());
+    const float* b_ptr = thrust::raw_pointer_cast(b.data());
+    const int* ro_ptr = thrust::raw_pointer_cast(row_offsets.data());
+    const int* ee_ptr = thrust::raw_pointer_cast(ent_edge.data());
+    thrust::transform(thrust::make_counting_iterator(0), thrust::make_counting_iterator(num_rows()), asleep.begin(),
+        [=] PDHG_HOST_DEVICE (const int q) {
+            if (y_ptr[q] > 0.0f || yb_ptr[q] > 0.0f) return 0;
+            float s = -b_ptr[q];
+            for (int p = ro_ptr[q]; p < ro_ptr[q + 1]; ++p)
+                s += pdhg_detail::ssign(ee_ptr[p]) * x_ptr[pdhg_detail::sidx(ee_ptr[p])];
+            return s < 0.0f ? 1 : 0;
+        });
+    return thrust::reduce(asleep.begin(), asleep.end());
+}
+
+// Builds the list of awake rows, the column structure of their entries and the step sizes.
 template<template<typename> class VectorType>
 void pdhg_lp<VectorType>::rebuild()
 {
     const int nnz = ent_edge.size(), m = num_edges(), r = num_rows();
     // free the old structure first (memory peak)
     col_row = VectorType<int>(); col_offsets = VectorType<int>(); tau = VectorType<float>(); sigma = VectorType<float>();
-    // column structure: entries sorted by edge (stable: by entry within an edge), rows with the sign of the entry
+    awake = VectorType<int>(r);
+    awake.erase(thrust::copy_if(thrust::make_counting_iterator(0), thrust::make_counting_iterator(r), asleep.begin(), awake.begin(),
+        [] PDHG_HOST_DEVICE (const int a) { return a == 0; }), awake.end());
+    // column structure: entries sorted by edge (stable: by entry within an edge), rows with the sign of the entry;
+    // the entries of sleeping rows get the key m and end up behind all columns
     VectorType<int> sorted_edge(nnz);
-    thrust::transform(ent_edge.begin(), ent_edge.end(), sorted_edge.begin(), [] PDHG_HOST_DEVICE (const int q) { return pdhg_detail::sidx(q); });
+    {
+        const int* ro_ptr = thrust::raw_pointer_cast(row_offsets.data());
+        const int* ee_ptr = thrust::raw_pointer_cast(ent_edge.data());
+        const int* as_ptr = thrust::raw_pointer_cast(asleep.data());
+        int* se_ptr = thrust::raw_pointer_cast(sorted_edge.data());
+        thrust::for_each(thrust::make_counting_iterator(0), thrust::make_counting_iterator(r),
+            [=] PDHG_HOST_DEVICE (const int k) {
+                for (int q = ro_ptr[k]; q < ro_ptr[k + 1]; ++q) se_ptr[q] = as_ptr[k] ? m : pdhg_detail::sidx(ee_ptr[q]);
+            });
+    }
     col_row = VectorType<int>(nnz);
     thrust::sequence(col_row.begin(), col_row.end());
     thrust::stable_sort_by_key(sorted_edge.begin(), sorted_edge.end(), col_row.begin());
@@ -1297,7 +1342,8 @@ void pdhg_lp<VectorType>::rebuild()
     col_offsets = VectorType<int>(m + 1);
     thrust::lower_bound(sorted_edge.begin(), sorted_edge.end(),
                         thrust::make_counting_iterator(0), thrust::make_counting_iterator(m + 1), col_offsets.begin());
-    // diagonal step sizes (Pock-Chambolle, alpha = 1), coefficients are +-1
+    col_row.resize(col_offsets[m]);
+    // diagonal step sizes (Pock-Chambolle, alpha = 1), coefficients are +-1; columns count the awake rows
     tau = VectorType<float>(m);
     const float w = omega;
     const int* co_ptr = thrust::raw_pointer_cast(col_offsets.data());
@@ -1375,7 +1421,7 @@ bool pdhg_lp<VectorType>::iterate(const int k, double* best_lb)
         const float* b_ptr = thrust::raw_pointer_cast(b.data());
         const int* ro_ptr = thrust::raw_pointer_cast(row_offsets.data());
         const int* ee_ptr = thrust::raw_pointer_cast(ent_edge.data());
-        thrust::for_each(thrust::make_counting_iterator(0), thrust::make_counting_iterator(r),
+        thrust::for_each(awake.begin(), awake.end(),
             [=] PDHG_HOST_DEVICE (const int q) {
                 float s = -b_ptr[q];
                 for (int p = ro_ptr[q]; p < ro_ptr[q + 1]; ++p)
@@ -1659,6 +1705,7 @@ double pdhg_dual_solver(Graph<VectorType>& G,
     lp.sep_avg = primal_cycle_len > 0 && band.slack < 0;
     // y_best changes counted, to skip the separation on reduced costs it was already done for
     int y_version = 0, separated_version = -1, empty_rounds = 0;
+    const int sleep_period = 100;
     for (int outer = 0; outer < num_outer_itr; ++outer)
     {
         // Separation on the reduced costs of the best dual point.
@@ -1758,10 +1805,7 @@ double pdhg_dual_solver(Graph<VectorType>& G,
                 break;
         }
         else
-        {
             empty_rounds = 0;
-            lp.rebuild();
-        }
 
         // Restarted Halpern PDHG, anchored at the current point for the new row set.
         lp.restart();
@@ -1774,6 +1818,14 @@ double pdhg_dual_solver(Graph<VectorType>& G,
         const int round_iter = (num_outer_itr > 1 && outer == num_outer_itr - 1 && !rounding_G) ? 2 * num_iter : num_iter;
         for (int it = 0; it < round_iter; ++it)
         {
+            // From the second round on, the rows the iterations can do without sleep (pdhg_lp::update_sleep),
+            // re-decided every sleep_period iterations: new rows wake when the primal iterate reaches them.
+            if (it == 0 || (outer > 0 && it % sleep_period == 0))
+            {
+                if (outer > 0)
+                    lp.update_sleep();
+                lp.rebuild();
+            }
             // the bound is checked every 10th iteration (on BSDS the best bound of a round is that of its last
             // iterate; near convergence the iterates oscillate)
             if (lp.iterate(since_restart, it % 10 == 0 ? &best_lb : nullptr))
@@ -1797,7 +1849,7 @@ double pdhg_dual_solver(Graph<VectorType>& G,
             ++y_version;
         }
         if (verbose)
-            std::cout << "pdhg outer " << outer << ": lower bound " << best_lb << ", rows " << lp.num_rows() << ", active rows "
+            std::cout << "pdhg outer " << outer << ": lower bound " << best_lb << ", rows " << lp.num_rows() << ", awake " << lp.awake.size() << ", active rows "
                       << thrust::count_if(lp.y_best.begin(), lp.y_best.end(), [] PDHG_HOST_DEVICE (const float v) { return v > 0.0f; })
                       << ", separation "
                       << std::chrono::duration_cast<std::chrono::milliseconds>(t_iter - t_sep).count() << " ms, "

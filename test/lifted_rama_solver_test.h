@@ -755,6 +755,37 @@ void test_pdhg_factor_rows_dedup()
 }
 
 template<template<typename> class VectorType>
+void test_pdhg_sleeping_rows()
+{
+    // Triangle 0 1 2 with a repulsive edge 01 and attractive edges 02, 12: the initial x = (1, 0, 0) violates
+    // x_01 <= x_02 + x_12 and satisfies the other two triangle inequalities strictly, which sleep. The LP of the one
+    // awake row has the optimum 0 (= the multicut optimum). A sleeping row wakes when x violates it.
+    std::vector<int> ti = {0, 0, 1}, tj = {1, 2, 2};
+    std::vector<float> tc = {-1.0f, 1.0f, 1.0f};
+    Graph<VectorType> G(3, ti.begin(), ti.end(), tj.begin(), tj.end(), tc.begin(), tc.end());
+    pdhg_lp<VectorType> lp;
+    lp.init(G, 0.03f);
+    VectorType<int> v1(1, 0), v2(1, 1), v3(1, 2);
+    test(lp.add_triangles(v1, v2, v3) == 1 && lp.num_rows() == 3, "pdhg sleep test: one triangle with three rows expected");
+    test(lp.update_sleep() == 2, "pdhg: the two satisfied rows must sleep");
+    lp.rebuild();
+    test((int)lp.awake.size() == 1 && (int)lp.col_row.size() == 3, "pdhg: one awake row with three entries expected");
+    lp.restart();
+    double lb = lp.bound_of(lp.y);
+    test(std::abs(lb + 1.0) < 1e-6, "pdhg: the trivial bound of the triangle is -1");
+    for (int it = 0; it < 200; ++it)
+        lp.iterate(it, &lb);
+    test(lb <= 1e-4 && lb > -0.05, "pdhg: the bound of the awake row must reach the optimum 0");
+    std::vector<float> y(3);
+    thrust::copy(lp.y.begin(), lp.y.end(), y.begin());
+    test((y[0] > 0.0f) + (y[1] > 0.0f) + (y[2] > 0.0f) == 1, "pdhg: sleeping rows keep y = 0");
+    // x = (0, 1, 0) in key order 01, 02, 12 violates x_02 <= x_01 + x_12
+    std::vector<float> x = {0.0f, 1.0f, 0.0f};
+    thrust::copy(x.begin(), x.end(), lp.x.begin());
+    test(lp.update_sleep() == 1, "pdhg: a violated row must wake, the active row must stay awake");
+}
+
+template<template<typename> class VectorType>
 void test_lifted_fusion()
 {
     // Fusion keeps the decomposition of PD among its proposals and returns the best one: on random
@@ -843,6 +874,9 @@ void run_all_lifted_rama_solver_tests()
 
     test_pdhg_factor_rows_dedup<VectorType>();
     std::cout << "test_pdhg_factor_rows_dedup passed\n";
+
+    test_pdhg_sleeping_rows<VectorType>();
+    std::cout << "test_pdhg_sleeping_rows passed\n";
 
     test_lifted_path_with_repulsive_lifted_edge<VectorType>();
     std::cout << "test_lifted_path_with_repulsive_lifted_edge passed\n";
