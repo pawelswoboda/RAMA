@@ -91,16 +91,8 @@ target_include_directories(RAMA INTERFACE
     "${CCCL_SOURCE_DIR}/libcudacxx/include"
 )
 
-CPMAddPackage("gl:libeigen/eigen#master")
-target_include_directories(RAMA INTERFACE "${eigen_SOURCE_DIR}")
-
 CPMAddPackage("gh:CLIUtils/CLI11#main")
 target_include_directories(RAMA INTERFACE "${CLI11_SOURCE_DIR}/include")
-
-find_package(OpenMP)
-if(OpenMP_CXX_FOUND)
-    target_link_libraries(RAMA INTERFACE OpenMP::OpenMP_CXX)
-endif()
 
 option(WITH_TORCH "Compile with PyTorch support" OFF)
 
