@@ -819,7 +819,6 @@ void test_lifted_fusion()
         opts.fusion_random = 3;
         opts.fusion_field = field;
         opts.fusion_mbo = mbo;
-        opts.fusion_orig = true;
         auto [node_mapping, lb, timeline] = rama_solver<VectorType>(base_G, lifted_G, opts);
         return std::make_pair(lifted_objective<VectorType>(node_mapping, h), lb);
     };

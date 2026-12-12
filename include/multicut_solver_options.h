@@ -63,11 +63,8 @@ struct multicut_solver_options {
     // optional proposals below are fused: nodes are grouped where all agree and the problem contracted by the
     // groups is solved by the same algorithm. The best proposal is fused with one proposal after the other
     // (never worse than the best proposal). Default: 8 threshold dynamics proposals (fusion_mbo); optional:
-    // random and field proposals, PD on the original costs.
+    // random and field proposals.
     bool fusion = false;
-    // also fuse the decomposition of the primal-dual algorithm on the original costs (every level's dual is
-    // solved on the contracted original costs and only chooses the contraction set)
-    bool fusion_orig = false;
     // proposals of the purely primal contraction on costs perturbed by factors 1 + fusion_noise * [-1, 1]
     int fusion_random = 0;
     float fusion_noise = 0.5f;
@@ -220,10 +217,6 @@ struct multicut_solver_options {
             "Attractive costs c enter the diffusion of the --fusion-mbo proposals as cmax (c / cmax)^(1 + power)")
             ->check(CLI::NonNegativeNumber)
             ->group("Solver");
-        app.add_flag("--fusion-orig,!--no-fusion-orig", fusion_orig,
-            "Also fuse the decomposition of the primal-dual algorithm on the original costs "
-            "(the dual of every level only chooses the contraction set)")
-            ->group("Solver");
 
         // --- Advanced ---
         app.add_option("--pdhg-omega", pdhg_omega,
@@ -327,7 +320,6 @@ struct multicut_solver_options {
             ", local_search_rounds: " + std::to_string(local_search_rounds) +
             ", local_search_multilevel: " + std::to_string(local_search_multilevel) +
             ", fusion: " + std::to_string(fusion) +
-            ", fusion_orig: " + std::to_string(fusion_orig) +
             ", fusion_random: " + std::to_string(fusion_random) +
             ", fusion_noise: " + std::to_string(fusion_noise) +
             ", fusion_field: " + std::to_string(fusion_field) +
