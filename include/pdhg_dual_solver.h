@@ -1667,7 +1667,8 @@ double pdhg_dual_solver(Graph<VectorType>& G,
     const bool separators = band.separators > 0 && lifted_G.num_directed_edges() > 0 && base_G.num_directed_edges() > 0;
     HopPairs<VectorType> separator_hop;
     const bool two_partition_rings = band.two_partitions > 0 && lifted_G.num_directed_edges() > 0 && base_G.num_directed_edges() > 0;
-    if ((separators && (band.separators & 1)) || two_partition_rings)
+    // (both are separated on the primal iterate, from the second round on)
+    if (num_outer_itr > 1 && ((separators && (band.separators & 1)) || two_partition_rings))
         separator_hop = compute_hop_pairs(base_G, band.separator_radius);
 
     // without band stars the primal cycles are classified by the averaged dual of the round (with them by x)
