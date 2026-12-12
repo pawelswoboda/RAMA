@@ -26,7 +26,8 @@ struct multicut_solver_options {
     // the final dual (pdhg_lp::decode) move their min-marginals onto the edges (0 = reduced costs).
     int pdhg_decode = 2;
     // Primal cycle separation in the PDHG lower bound (pdhg_lp::add_primal_cycles): cycles of at most
-    // this many edges closed by cut variables inside components of joined variables (0 = off).
+    // this many edges closed by cut variables inside components of joined variables (0 = off). Like the band and
+    // separator options it acts in the initial dual only, not in the duals of the contraction levels.
     int pdhg_primal_cycles = 0;
     // Band stars in the PDHG lower bound (pdhg_lp::add_band_stars): all cycles
     // around an open boundary in a band of this slack around the shortest one (-1 = off), only for candidates
@@ -277,7 +278,7 @@ struct multicut_solver_options {
             ->check(CLI::PositiveNumber)
             ->group("Dual solver");
         app.add_option("--pdhg-primal-cycles", pdhg_primal_cycles,
-            "PDHG: separate cycles of at most this length closed by cut variables inside components "
+            "PDHG lower bound: separate cycles of at most this length closed by cut variables inside components "
             "of joined variables of the primal iterate (0 = off)")
             ->check(CLI::NonNegativeNumber)
             ->group("Dual solver");

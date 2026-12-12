@@ -189,14 +189,14 @@ VectorType<int> contraction_loop(Graph<VectorType>& base_G, Graph<VectorType>& l
         if (iter > 0 && with_dual)
         {
             Graph<VectorType> union_G = create_union_graph(base_G, lifted_G);
-            // The duals of the contracted graphs separate cycles only: the lifted cut inequalities stay in
-            // the initial dual (and hence in the bound). Their search on every level takes most of the
-            // per-level time on the GPU and does not improve the decompositions.
+            // The duals of the contracted graphs separate conflicted cycles only: the lifted cut inequalities
+            // and the options of the bound (primal cycles, bands, separators) stay in the initial dual. The cut
+            // search on every level takes most of the per-level time on the GPU and does not improve the
+            // decompositions; primal cycles on the levels change the energies by -0.04% (20 BSDS images).
             pdhg_dual_solver<VectorType>(union_G, base_G, lifted_G, false,
                                          opts.max_cycle_length_primal, opts.num_dual_itr_primal, 1, 1e-4,
                                          opts.verbose, opts.max_raw_triangles, opts.pdhg_omega,
-                                         opts.pdhg_restart_period, opts.pdhg_decode,
-                                         opts.pdhg_primal_cycles);
+                                         opts.pdhg_restart_period, opts.pdhg_decode);
             if (guided)
                 std::tie(guide_base, guide_lifted) = extract_costs_from_union(union_G, base_G);
             else
