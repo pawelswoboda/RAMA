@@ -734,9 +734,9 @@ rama_solver(Graph<VectorType>& base_G, Graph<VectorType>& lifted_G,
             break;
     }
 
-    // Fusion: the problem contracted by the groups on which the decompositions of PD, of the purely primal
-    // contraction and of contracting the rounding costs of an LP solution agree is solved by the same
-    // algorithm. Each proposal is a solution of the contracted problem; the best decomposition is kept.
+    // Fusion: the problem contracted by the groups on which the proposals (the decompositions of PD, of the
+    // purely primal contraction, ...) agree is solved by the same algorithm. Each proposal is a solution of
+    // the contracted problem; the best decomposition is kept.
     if (opts.fusion && input_base_G.num_directed_edges() > 0)
     {
         std::vector<VectorType<int>> proposals;
@@ -806,26 +806,6 @@ rama_solver(Graph<VectorType>& base_G, Graph<VectorType>& lifted_G,
         std::vector<VectorType<int>> field_proposals;
         if (opts.fusion_field > 0)
             perturbed_proposals(opts.fusion_field, 1 << 20, opts.fusion_field_amp, field_proposals);
-        if (opts.fusion_lp_rounds > 0)
-        {
-            Graph<VectorType> xu = create_union_graph(input_base_G, input_lifted_G), rounding_G;
-            // the bound of this LP solve (e.g. with band stars, which the single round of PD does not add) is a bound
-            // of the problem as well
-            final_lb = std::max(final_lb, pdhg_dual_solver<VectorType>(xu, input_base_G, input_lifted_G, use_cut_factors,
-                opts.max_cycle_length_lb, opts.fusion_lp_iter, opts.fusion_lp_rounds, 1e-4, opts.verbose,
-                opts.max_raw_triangles,
-                opts.pdhg_omega, opts.pdhg_restart_period, 0, opts.fusion_primal_cycles,
-                &rounding_G, rama_solver_detail::band_options(opts)));
-            // the rounding of the LP solution
-            if (rounding_G.num_directed_edges() > 0)
-            {
-                auto [xb, xl] = extract_costs_from_union(rounding_G, input_base_G);
-                VectorType<int> lab = rama_solver_detail::contraction_loop<VectorType>(
-                    xb, xl, opts, false, is_lifted, no_timeline, begin);
-                merge_clusters(lab);
-                proposals.push_back(std::move(lab));
-            }
-        }
         auto energy_of = [&](const VectorType<int>& lab) {
             return rama_solver_detail::labeling_energy<VectorType>(input_base_G, lab) +
                 rama_solver_detail::labeling_energy<VectorType>(input_lifted_G, lab);
@@ -945,7 +925,6 @@ rama_solver(Graph<VectorType>& base_G, Graph<VectorType>& lifted_G,
             multicut_solver_options inner = opts;
             inner.fusion = true;
             inner.fusion_orig = false;
-            inner.fusion_lp_rounds = 0;
             inner.fusion_mbo = 0;
             inner.fusion_random = 16;
             inner.fusion_field = 16;

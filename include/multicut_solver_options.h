@@ -63,13 +63,8 @@ struct multicut_solver_options {
     // optional proposals below are fused: nodes are grouped where all agree and the problem contracted by the
     // groups is solved by the same algorithm. The best proposal is fused with one proposal after the other
     // (never worse than the best proposal). Default: 8 threshold dynamics proposals (fusion_mbo); optional:
-    // random and field proposals, PD on the original costs, the rounding of an LP solve (fusion_lp_rounds
-    // rounds of fusion_lp_iter PDHG iterations, 0 = off).
+    // random and field proposals, PD on the original costs.
     bool fusion = false;
-    int fusion_lp_rounds = 0;
-    int fusion_lp_iter = 200;
-    // primal cycles in the LP solve of fusion
-    int fusion_primal_cycles = 0;
     // also fuse the decomposition of the primal-dual algorithm on the original costs (every level's dual is
     // solved on the contracted original costs and only chooses the contraction set)
     bool fusion_orig = false;
@@ -191,14 +186,6 @@ struct multicut_solver_options {
             "Fuse the decompositions of PD, P and the proposals of the --fusion-* options (default: 8 threshold "
             "dynamics proposals) by solving the problem contracted where they agree")
             ->group("Solver");
-        app.add_option("--fusion-lp-rounds", fusion_lp_rounds,
-            "Separation rounds of the LP solve for the rounding proposal of --fusion (0 = no LP rounding)")
-            ->check(CLI::NonNegativeNumber)
-            ->group("Solver");
-        app.add_option("--fusion-primal-cycles", fusion_primal_cycles,
-            "Primal cycle length in the LP solve of --fusion (0 = off)")
-            ->check(CLI::NonNegativeNumber)
-            ->group("Solver");
         app.add_option("--fusion-random", fusion_random,
             "Proposals of the purely primal contraction on randomly perturbed costs for --fusion")
             ->check(CLI::NonNegativeNumber)
@@ -236,10 +223,6 @@ struct multicut_solver_options {
         app.add_flag("--fusion-orig,!--no-fusion-orig", fusion_orig,
             "Also fuse the decomposition of the primal-dual algorithm on the original costs "
             "(the dual of every level only chooses the contraction set)")
-            ->group("Solver");
-        app.add_option("--fusion-lp-iter", fusion_lp_iter,
-            "PDHG iterations per round of the LP solve for the rounding proposal of --fusion")
-            ->check(CLI::NonNegativeNumber)
             ->group("Solver");
 
         // --- Advanced ---
@@ -344,9 +327,6 @@ struct multicut_solver_options {
             ", local_search_rounds: " + std::to_string(local_search_rounds) +
             ", local_search_multilevel: " + std::to_string(local_search_multilevel) +
             ", fusion: " + std::to_string(fusion) +
-            ", fusion_lp_rounds: " + std::to_string(fusion_lp_rounds) +
-            ", fusion_lp_iter: " + std::to_string(fusion_lp_iter) +
-            ", fusion_primal_cycles: " + std::to_string(fusion_primal_cycles) +
             ", fusion_orig: " + std::to_string(fusion_orig) +
             ", fusion_random: " + std::to_string(fusion_random) +
             ", fusion_noise: " + std::to_string(fusion_noise) +

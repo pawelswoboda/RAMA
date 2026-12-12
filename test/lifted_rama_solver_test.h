@@ -816,7 +816,6 @@ void test_lifted_fusion()
         if (ls)
             opts.local_search_cycles = 5;
         opts.fusion = fusion;
-        opts.fusion_lp_rounds = 5;
         opts.fusion_random = 3;
         opts.fusion_field = field;
         opts.fusion_mbo = mbo;
