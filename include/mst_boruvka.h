@@ -119,7 +119,6 @@ maximum_spanning_tree(
     VectorType<int> rbk_v(n_vertices);
     VectorType<int> rbk_id(n_vertices);
 
-    int mst_iteration = 0;
     while (true) {
         if (n_edges == 0)
             break;
@@ -147,20 +146,6 @@ maximum_spanning_tree(
         thrust::sequence(indices.begin(), indices.begin() + n_edges);
         thrust::sort_by_key(u.begin(), u.begin() + n_edges, indices.begin());
 
-        // Check: all u values should be in [0, n_vertices)
-        {
-            int u_max = *thrust::max_element(u.begin(), u.begin() + n_edges);
-            int u_min = *thrust::min_element(u.begin(), u.begin() + n_edges);
-            assert(u_min >= 0 && "u contains negative vertex id");
-            assert(u_max < n_vertices && "u contains vertex id >= n_vertices");
-        }
-
-        // Check: indices are valid gather maps into v, w, id
-        {
-            int idx_max = *thrust::max_element(indices.begin(), indices.begin() + n_edges);
-            assert(idx_max < n_edges && "sort indices out of range");
-        }
-
         // Reorder v, w, id according to sort
         thrust::gather(indices.begin(), indices.begin() + n_edges, v.begin(), v_tmp.begin());
         thrust::gather(indices.begin(), indices.begin() + n_edges, w.begin(), w_tmp.begin());
@@ -169,26 +154,11 @@ maximum_spanning_tree(
         w.swap(w_tmp);
         id.swap(id_tmp);
 
-        // Check: v values (destinations) in [0, n_vertices)
-        {
-            int v_max = *thrust::max_element(v.begin(), v.begin() + n_edges);
-            int v_min = *thrust::min_element(v.begin(), v.begin() + n_edges);
-            assert(v_min >= 0 && "v contains negative vertex id");
-            assert(v_max < n_vertices && "v contains vertex id >= n_vertices");
-        }
-
         // --- Bounds checks before reduce_by_key ---
         assert(n_vertices <= (int)rbk_keys.size() && "rbk_keys too small");
         assert(n_vertices <= (int)rbk_w.size() && "rbk_w too small");
         assert(n_vertices <= (int)rbk_v.size() && "rbk_v too small");
         assert(n_vertices <= (int)rbk_id.size() && "rbk_id too small");
-
-        fprintf(stderr, "MST iter %d: n_edges=%d, n_vertices=%d, "
-            "u.size=%d, v.size=%d, w.size=%d, id.size=%d, "
-            "rbk_keys.size=%d\n",
-            mst_iteration, n_edges, n_vertices,
-            (int)u.size(), (int)v.size(), (int)w.size(), (int)id.size(),
-            (int)rbk_keys.size());
 
         // Step 2: Find minimum-weight edge per source vertex
         auto new_last = thrust::reduce_by_key(
@@ -211,21 +181,6 @@ maximum_spanning_tree(
         // Initialize succ_id to -1
         thrust::fill(succ_id.begin(), succ_id.begin() + n_vertices, -1);
 
-        // Check: rbk_keys (scatter map) values in [0, n_vertices)
-        {
-            int key_max = *thrust::max_element(rbk_keys.begin(), rbk_keys.begin() + n_min_edges);
-            int key_min = *thrust::min_element(rbk_keys.begin(), rbk_keys.begin() + n_min_edges);
-            assert(key_min >= 0 && "rbk_keys contains negative key");
-            assert(key_max < n_vertices && "rbk_keys scatter target >= n_vertices");
-        }
-        // Check: rbk_v (successor destinations) in [0, n_vertices)
-        {
-            int rv_max = *thrust::max_element(rbk_v.begin(), rbk_v.begin() + n_min_edges);
-            int rv_min = *thrust::min_element(rbk_v.begin(), rbk_v.begin() + n_min_edges);
-            assert(rv_min >= 0 && "rbk_v contains negative vertex");
-            assert(rv_max < n_vertices && "rbk_v contains vertex >= n_vertices");
-        }
-
         thrust::scatter(
             thrust::make_zip_iterator(thrust::make_tuple(
                 rbk_v.begin(), rbk_id.begin())),
@@ -239,13 +194,6 @@ maximum_spanning_tree(
         // If vertex i points to j and j points to i, break by keeping only
         // the edge from the smaller vertex.
 
-        // Check: succ_input values (used as indices into succ_input) in [0, n_vertices)
-        {
-            int si_max = *thrust::max_element(succ_input.begin(), succ_input.begin() + n_vertices);
-            int si_min = *thrust::min_element(succ_input.begin(), succ_input.begin() + n_vertices);
-            assert(si_min >= 0 && "succ_input contains negative value before step 4");
-            assert(si_max < n_vertices && "succ_input contains value >= n_vertices before step 4");
-        }
         assert(n_vertices <= (int)succ.size() && "succ too small for n_vertices");
         assert(n_vertices <= (int)succ_temp.size() && "succ_temp too small for n_vertices");
 
@@ -271,13 +219,6 @@ maximum_spanning_tree(
         // aux[i] == 1 means vertex i has a new MST edge
         thrust::exclusive_scan(succ_temp.begin(), succ_temp.begin() + n_vertices,
             succ_input.begin()); // reuse succ_input as scan output
-
-        // Check: scatter targets (succ_input + n_mst) must fit in mst_edge_ids
-        {
-            int scan_max = *thrust::max_element(succ_input.begin(), succ_input.begin() + n_vertices);
-            assert(n_mst + scan_max < (int)mst_edge_ids.size() &&
-                "mst_edge_ids scatter would be out of bounds");
-        }
 
         thrust::scatter_if(
             succ_id.begin(), succ_id.begin() + n_vertices,
@@ -333,13 +274,6 @@ maximum_spanning_tree(
         }
 
         // Step 8: Filter inter-component edges
-        // Check: u and v values are valid indices into new_vertices
-        {
-            int u_max = *thrust::max_element(u.begin(), u.begin() + n_edges);
-            int v_max = *thrust::max_element(v.begin(), v.begin() + n_edges);
-            assert(u_max < (int)new_vertices.size() && "u value >= new_vertices.size() in step 8");
-            assert(v_max < (int)new_vertices.size() && "v value >= new_vertices.size() in step 8");
-        }
 
         {
             const int* nv_ptr = thrust::raw_pointer_cast(new_vertices.data());
@@ -380,13 +314,6 @@ maximum_spanning_tree(
                 u_tmp.begin(), v_tmp.begin(), w_tmp.begin(), id_tmp.begin())));
 
         // Step 9: Relabel endpoints with new component IDs
-        // Check: u_tmp and v_tmp values are valid indices into new_vertices
-        {
-            int ut_max = *thrust::max_element(u_tmp.begin(), u_tmp.begin() + new_n_edges);
-            int vt_max = *thrust::max_element(v_tmp.begin(), v_tmp.begin() + new_n_edges);
-            assert(ut_max < (int)new_vertices.size() && "u_tmp value >= new_vertices.size() in step 9");
-            assert(vt_max < (int)new_vertices.size() && "v_tmp value >= new_vertices.size() in step 9");
-        }
         {
             thrust::gather(u_tmp.begin(), u_tmp.begin() + new_n_edges, new_vertices.begin(), u_tmp.begin());
             thrust::gather(v_tmp.begin(), v_tmp.begin() + new_n_edges, new_vertices.begin(), v_tmp.begin());
@@ -412,16 +339,6 @@ maximum_spanning_tree(
             rbk_v.resize(n_vertices);
             rbk_id.resize(n_vertices);
         }
-
-        // Check: after relabeling, u and v should be in [0, new_n_vertices)
-        {
-            int u_max = *thrust::max_element(u.begin(), u.begin() + n_edges);
-            int v_max = *thrust::max_element(v.begin(), v.begin() + n_edges);
-            assert(u_max < n_vertices && "relabeled u >= new n_vertices at end of iteration");
-            assert(v_max < n_vertices && "relabeled v >= new n_vertices at end of iteration");
-        }
-
-        mst_iteration++;
     }
 
     // Gather MST edges from original input
