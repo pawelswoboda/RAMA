@@ -34,81 +34,125 @@ inline void write_sorted_triangle(
     tri_v3[idx] = max_v;
 }
 
-// Count triangles produced by quadrangles for repulsive edge (v1, v2).
-// For each neighbor w of v1, count common neighbours of (w, v2).
-// Each common neighbour yields one quadrangle = 2 triangles.
+// Calls f(i, j) for all positions i in row u and j in row o of the CSR graph (rows sorted by column) with
+// col_ids[i] == col_ids[j]. Merges the two rows, or, if that takes fewer steps, searches the entries of the shorter
+// row in the remaining part of the longer one (rows of very different lengths: a small cluster next to a large one).
+template<typename F>
 CC_HOST_DEVICE
-inline long long count_quadrangle_triangles(
-    const int v1, const int v2,
-    const int* const __restrict__ offsets,
-    const int* const __restrict__ col_ids)
-{
-    long long count = 0;
-    for (int i = offsets[v1]; i < offsets[v1 + 1]; ++i)
-    {
-        const int w = col_ids[i];
-        count += cc_detail::count_common_neighbours(w, v2, offsets, col_ids);
-    }
-    return 2 * count;
-}
-
-// Fill triangles for quadrangles of repulsive edge (v1, v2).
-// For each neighbor w of v1 and each common neighbour m of (w, v2),
-// writes two sorted triangles: (v1, v2, w) and (v2, w, m).
-// costs: CSR edge costs (parallel to col_ids), rep_cost: cost of the repulsive edge.
-// strength: output per-triangle strength = min(|rep_cost|, |v1-w|, |w-m|, |m-v2|).
-CC_HOST_DEVICE
-inline void fill_quadrangle_triangles(
-    const int v1, const int v2,
+inline void for_each_common_neighbour(
+    const int u, const int o,
     const int* const __restrict__ offsets,
     const int* const __restrict__ col_ids,
-    const float* const __restrict__ costs,
-    const float rep_cost,
-    int* const __restrict__ tri_v1,
-    int* const __restrict__ tri_v2,
-    int* const __restrict__ tri_v3,
-    float* const __restrict__ strength,
-    const long long write_offset)
+    F& f)
 {
-    long long local_idx = 0;
-    const float abs_rep = rep_cost < 0 ? -rep_cost : rep_cost;
-    for (int i = offsets[v1]; i < offsets[v1 + 1]; ++i)
+    int ib = offsets[u], jb = offsets[o];
+    const int ie = offsets[u + 1], je = offsets[o + 1];
+    const int nu = ie - ib, no = je - jb;
+    if (nu == 0 || no == 0)
+        return;
+    const bool u_short = nu <= no;
+    const long long ns = u_short ? nu : no, nl = u_short ? no : nu;
+    int log_nl = 1;
+    while ((1LL << log_nl) < nl) ++log_nl;
+    if (ns * log_nl < ns + nl)
     {
-        const int w = col_ids[i];
-        const float abs_v1w = costs[i] < 0 ? -costs[i] : costs[i];
-        int w_idx = offsets[w];
-        int v2_idx = offsets[v2];
-        while (w_idx < offsets[w + 1] && v2_idx < offsets[v2 + 1])
+        int lb = u_short ? jb : ib;
+        const int le = u_short ? je : ie;
+        const int se = u_short ? ie : je;
+        for (int q = u_short ? ib : jb; q < se && lb < le; ++q)
         {
-            const int w_n = col_ids[w_idx];
-            const int v2_n = col_ids[v2_idx];
-            if (w_n == v2_n)
+            const int key = col_ids[q];
+            int lo = lb, hi = le;
+            while (lo < hi)
             {
-                const int m = w_n;
-                const float abs_wm = costs[w_idx] < 0 ? -costs[w_idx] : costs[w_idx];
-                const float abs_mv2 = costs[v2_idx] < 0 ? -costs[v2_idx] : costs[v2_idx];
-                const float s = thrust::min(abs_rep,
-                    thrust::min(abs_v1w, thrust::min(abs_wm, abs_mv2)));
-                const long long idx0 = write_offset + local_idx;
-                write_sorted_triangle(v1, v2, w,
-                    tri_v1, tri_v2, tri_v3, idx0);
-                strength[idx0] = s;
-                ++local_idx;
-                const long long idx1 = write_offset + local_idx;
-                write_sorted_triangle(v2, w, m,
-                    tri_v1, tri_v2, tri_v3, idx1);
-                strength[idx1] = s;
-                ++local_idx;
-                ++w_idx;
-                ++v2_idx;
+                const int mid = lo + (hi - lo) / 2;
+                if (col_ids[mid] < key) lo = mid + 1; else hi = mid;
             }
-            else if (w_n < v2_n)
-                ++w_idx;
-            else
-                ++v2_idx;
+            lb = lo;
+            if (lo < le && col_ids[lo] == key)
+            {
+                if (u_short) f(q, lo); else f(lo, q);
+                lb = lo + 1;
+            }
         }
+        return;
+    }
+    while (ib < ie && jb < je)
+    {
+        const int a = col_ids[ib], b = col_ids[jb];
+        if (a == b) { f(ib, jb); ++ib; ++jb; }
+        else if (a < b) ++ib;
+        else ++jb;
     }
 }
+
+struct count_common_op {
+    long long n = 0;
+    CC_HOST_DEVICE void operator()(const int, const int) { ++n; }
+};
+
+// The search runs over the pairs (repulsive edge e, positive neighbour u of one endpoint s of e), numbered
+// consecutively over the edges (pair_offsets). s is the endpoint with fewer positive neighbours, o the other one;
+// the quadrangles of the pair are the paths s-u-m-o for the common neighbours m of u and o.
+struct quadrangle_pair {
+    int e, s, o, u, pos_su;
+    bool s_is_tail;
+};
+
+CC_HOST_DEVICE
+inline quadrangle_pair get_quadrangle_pair(
+    const long long p, const int num_rep_edges,
+    const long long* const __restrict__ pair_offsets,
+    const int* const __restrict__ tails, const int* const __restrict__ heads,
+    const int* const __restrict__ offsets, const int* const __restrict__ col_ids)
+{
+    // last edge whose first pair is <= p (edges without pairs have empty ranges)
+    int lo = 0, hi = num_rep_edges;
+    while (hi - lo > 1)
+    {
+        const int mid = lo + (hi - lo) / 2;
+        if (pair_offsets[mid] <= p) lo = mid; else hi = mid;
+    }
+    quadrangle_pair q;
+    q.e = lo;
+    const int a = tails[lo], b = heads[lo];
+    q.s_is_tail = offsets[a + 1] - offsets[a] <= offsets[b + 1] - offsets[b];
+    q.s = q.s_is_tail ? a : b;
+    q.o = q.s_is_tail ? b : a;
+    q.pos_su = offsets[q.s] + (int)(p - pair_offsets[lo]);
+    q.u = col_ids[q.pos_su];
+    return q;
+}
+
+// Writes the two triangles of every quadrangle v1-w-m-v2 of a pair, where (v1, v2) = (tail, head) of its repulsive
+// edge: (v1, v2, w) and (v2, w, m), with strength = min(|rep_cost|, |v1-w|, |w-m|, |m-v2|).
+struct fill_pair_op {
+    const quadrangle_pair q;
+    const int v1, v2;
+    const int* const col_ids;
+    const float* const costs;
+    const float abs_rep, abs_su;
+    int* const tri_v1;
+    int* const tri_v2;
+    int* const tri_v3;
+    float* const strength;
+    long long idx;
+    CC_HOST_DEVICE void operator()(const int i, const int j)
+    {
+        const int m = col_ids[i];
+        const float abs_um = costs[i] < 0 ? -costs[i] : costs[i];
+        const float abs_mo = costs[j] < 0 ? -costs[j] : costs[j];
+        const float st = thrust::min(abs_rep, thrust::min(abs_su, thrust::min(abs_um, abs_mo)));
+        // the path s-u-m-o is v1-u-m-v2 if s is the tail and v1-m-u-v2 otherwise
+        const int w = q.s_is_tail ? q.u : m;
+        const int far = q.s_is_tail ? m : q.u;
+        write_sorted_triangle(v1, v2, w, tri_v1, tri_v2, tri_v3, idx);
+        strength[idx] = st;
+        write_sorted_triangle(v2, w, far, tri_v1, tri_v2, tri_v3, idx + 1);
+        strength[idx + 1] = st;
+        idx += 2;
+    }
+};
 
 } // namespace qd_detail
 
@@ -158,9 +202,16 @@ void deduplicate_triangles(
 // Find all quadrangles (4-cycles) formed by repulsive edges and a symmetric
 // positive graph, and decompose each into two triangles.
 //
-// For each repulsive edge (v1, v2), for each neighbor w of v1 in the positive
-// graph, finds all common neighbours m of (w, v2). Each such path
-// v1-w-m-v2 is a 4-cycle, decomposed into triangles (v1,v2,w) and (v2,w,m).
+// For each repulsive edge (v1, v2), every path v1-w-m-v2 in the positive graph
+// is a 4-cycle, decomposed into triangles (v1,v2,w) and (v2,w,m).
+//
+// The search is parallel over the pairs (repulsive edge, positive neighbour u of
+// its endpoint with fewer positive neighbours), each of which intersects the
+// neighbourhoods of u and of the other endpoint. One thread per repulsive edge
+// with the whole double loop of the edge is much slower on contracted graphs:
+// there a few large clusters have thousands of neighbours, and the threads of
+// their edges run for most of the time of the search (BSDS lifted multicut, PD:
+// 53% of the solver time went into this search on the contraction levels).
 //
 // Returns deduplicated triangles with sorted vertices (v1 < v2 < v3) and strength.
 //
@@ -169,7 +220,8 @@ void deduplicate_triangles(
 // pos_graph_heads: CSR column indices of the symmetric positive graph.
 // pos_graph_costs: CSR edge costs (parallel to pos_graph_heads).
 // rep_edge_costs: costs of repulsive edges (parallel to rep_edge_tails/heads).
-// max_triangles: cap on the number of triangles emitted (0 = unlimited).
+// max_triangles: cap on the number of triangles emitted (0 = unlimited); repulsive
+//                edges whose triangles do not fit are left out as a whole.
 template<template<typename> class VectorType>
 std::tuple<VectorType<int>, VectorType<int>, VectorType<int>, VectorType<float>>
 find_quadrangles(
@@ -181,11 +233,12 @@ find_quadrangles(
     const VectorType<float>& rep_edge_costs,
     const long long max_triangles = 0)
 {
+    using result_t = std::tuple<VectorType<int>, VectorType<int>, VectorType<int>, VectorType<float>>;
     const int num_rep_edges = rep_edge_tails.size();
     assert(num_rep_edges == (int)rep_edge_heads.size());
 
     if (num_rep_edges == 0)
-        return {VectorType<int>(), VectorType<int>(), VectorType<int>(), VectorType<float>()};
+        return result_t();
 
     const int* tails_ptr = thrust::raw_pointer_cast(rep_edge_tails.data());
     const int* heads_ptr = thrust::raw_pointer_cast(rep_edge_heads.data());
@@ -194,25 +247,58 @@ find_quadrangles(
     const float* pos_costs_ptr = thrust::raw_pointer_cast(pos_graph_costs.data());
     const float* rep_costs_ptr = thrust::raw_pointer_cast(rep_edge_costs.data());
 
-    // Pass 1: count triangles per repulsive edge.
+    // Pairs per repulsive edge: the positive neighbours of its endpoint with fewer of them.
+    VectorType<long long> pair_offsets(num_rep_edges + 1);
+    thrust::transform(
+        thrust::make_counting_iterator(0),
+        thrust::make_counting_iterator(num_rep_edges),
+        pair_offsets.begin(),
+        [tails_ptr, heads_ptr, pos_offsets_ptr]
+        CC_HOST_DEVICE (const int edge_idx) -> long long {
+            const int v1 = tails_ptr[edge_idx], v2 = heads_ptr[edge_idx];
+            return thrust::min(pos_offsets_ptr[v1 + 1] - pos_offsets_ptr[v1],
+                               pos_offsets_ptr[v2 + 1] - pos_offsets_ptr[v2]);
+        });
+    pair_offsets[num_rep_edges] = 0;
+    thrust::exclusive_scan(pair_offsets.begin(), pair_offsets.end(), pair_offsets.begin());
+    const long long num_pairs = pair_offsets[num_rep_edges];
+    if (num_pairs == 0)
+        return result_t();
+    const long long* pair_offsets_ptr = thrust::raw_pointer_cast(pair_offsets.data());
+
+    // Pass 1: count triangles per pair, as prefix sums over the pairs
+    // (pair_prefix[p] = number of triangles of the pairs before p).
+    VectorType<long long> pair_prefix(num_pairs + 1);
+    thrust::transform(
+        thrust::make_counting_iterator<long long>(0),
+        thrust::make_counting_iterator<long long>(num_pairs),
+        pair_prefix.begin(),
+        [pair_offsets_ptr, tails_ptr, heads_ptr, pos_offsets_ptr, pos_heads_ptr, num_rep_edges]
+        CC_HOST_DEVICE (const long long p) -> long long {
+            const qd_detail::quadrangle_pair q = qd_detail::get_quadrangle_pair(
+                p, num_rep_edges, pair_offsets_ptr, tails_ptr, heads_ptr, pos_offsets_ptr, pos_heads_ptr);
+            qd_detail::count_common_op count;
+            qd_detail::for_each_common_neighbour(q.u, q.o, pos_offsets_ptr, pos_heads_ptr, count);
+            return 2 * count.n;
+        });
+    pair_prefix[num_pairs] = 0;
+    thrust::exclusive_scan(pair_prefix.begin(), pair_prefix.end(), pair_prefix.begin());
+    const long long* pair_prefix_ptr = thrust::raw_pointer_cast(pair_prefix.data());
+
+    // Triangles per repulsive edge; write offsets via exclusive scan (64-bit, see helper).
     VectorType<long long> counts(num_rep_edges);
     thrust::transform(
         thrust::make_counting_iterator(0),
         thrust::make_counting_iterator(num_rep_edges),
         counts.begin(),
-        [tails_ptr, heads_ptr, pos_offsets_ptr, pos_heads_ptr]
-        CC_HOST_DEVICE (const int edge_idx) -> long long {
-            return qd_detail::count_quadrangle_triangles(
-                tails_ptr[edge_idx], heads_ptr[edge_idx],
-                pos_offsets_ptr, pos_heads_ptr);
+        [pair_offsets_ptr, pair_prefix_ptr] CC_HOST_DEVICE (const int edge_idx) -> long long {
+            return pair_prefix_ptr[pair_offsets_ptr[edge_idx + 1]] - pair_prefix_ptr[pair_offsets_ptr[edge_idx]];
         });
-
-    // Compute write offsets via exclusive scan (64-bit, see helper).
     VectorType<long long> offsets(num_rep_edges);
     const long long total_triangles =
         cc_detail::compute_write_offsets<VectorType>(counts, offsets, max_triangles);
     if (total_triangles == 0)
-        return {VectorType<int>(), VectorType<int>(), VectorType<int>(), VectorType<float>()};
+        return result_t();
 
     // Allocate output.
     VectorType<int> tri_v1(total_triangles);
@@ -225,26 +311,29 @@ find_quadrangles(
     int* tri_v3_ptr = thrust::raw_pointer_cast(tri_v3.data());
     float* tri_str_ptr = thrust::raw_pointer_cast(tri_strength.data());
     const long long* offsets_ptr = thrust::raw_pointer_cast(offsets.data());
-
-    // Pass 2: fill triangles at computed offsets. Edges zeroed out by the
-    // cap are skipped -- the fill helper re-enumerates the quadrangles and
-    // would otherwise write past the end of the output.
     const long long* counts_ptr = thrust::raw_pointer_cast(counts.data());
+
+    // Pass 2: every pair writes its triangles behind those of the earlier pairs
+    // of its edge. Edges zeroed out by the cap are skipped.
     thrust::for_each(
-        thrust::make_counting_iterator(0),
-        thrust::make_counting_iterator(num_rep_edges),
-        [tails_ptr, heads_ptr, pos_offsets_ptr, pos_heads_ptr, pos_costs_ptr,
-         rep_costs_ptr, tri_v1_ptr, tri_v2_ptr, tri_v3_ptr, tri_str_ptr,
-         offsets_ptr, counts_ptr]
-        CC_HOST_DEVICE (const int edge_idx) {
-            if (counts_ptr[edge_idx] == 0)
+        thrust::make_counting_iterator<long long>(0),
+        thrust::make_counting_iterator<long long>(num_pairs),
+        [pair_offsets_ptr, pair_prefix_ptr, tails_ptr, heads_ptr, pos_offsets_ptr, pos_heads_ptr,
+         pos_costs_ptr, rep_costs_ptr, offsets_ptr, counts_ptr,
+         tri_v1_ptr, tri_v2_ptr, tri_v3_ptr, tri_str_ptr, num_rep_edges]
+        CC_HOST_DEVICE (const long long p) {
+            if (pair_prefix_ptr[p + 1] == pair_prefix_ptr[p])
                 return;
-            qd_detail::fill_quadrangle_triangles(
-                tails_ptr[edge_idx], heads_ptr[edge_idx],
-                pos_offsets_ptr, pos_heads_ptr,
-                pos_costs_ptr, rep_costs_ptr[edge_idx],
+            const qd_detail::quadrangle_pair q = qd_detail::get_quadrangle_pair(
+                p, num_rep_edges, pair_offsets_ptr, tails_ptr, heads_ptr, pos_offsets_ptr, pos_heads_ptr);
+            if (counts_ptr[q.e] == 0)
+                return;
+            const float rep_cost = rep_costs_ptr[q.e], su_cost = pos_costs_ptr[q.pos_su];
+            qd_detail::fill_pair_op fill{q, tails_ptr[q.e], heads_ptr[q.e], pos_heads_ptr, pos_costs_ptr,
+                rep_cost < 0 ? -rep_cost : rep_cost, su_cost < 0 ? -su_cost : su_cost,
                 tri_v1_ptr, tri_v2_ptr, tri_v3_ptr, tri_str_ptr,
-                offsets_ptr[edge_idx]);
+                offsets_ptr[q.e] + pair_prefix_ptr[p] - pair_prefix_ptr[pair_offsets_ptr[q.e]]};
+            qd_detail::for_each_common_neighbour(q.u, q.o, pos_offsets_ptr, pos_heads_ptr, fill);
         });
 
     // Pass 3: deduplicate (keeping max strength).

@@ -4,6 +4,8 @@
 #include "find_triangles_test.h" // for build_positive_csr
 #include "random_graph.h"
 #include "test.h"
+#include <random>
+#include <string>
 #include <vector>
 #include <tuple>
 #include <set>
@@ -124,10 +126,13 @@ void test_quad_empty_input()
 // Brute-force: for each repulsive edge (u,v), for each neighbor w of u in the
 // positive graph, for each common neighbor m of (w,v), emit sorted triangles
 // (u,v,w) and (v,w,m). Deduplicate before returning.
+// With max_triangles > 0, the repulsive edges whose triangles (two per quadrangle, before deduplication) end beyond
+// that number when counted in the order of the edges are left out, as the cap of find_quadrangles does.
 inline std::vector<std::tuple<int,int,int>> brute_force_quadrangles(
     const int num_nodes,
     const std::vector<int>& rep_tails, const std::vector<int>& rep_heads,
-    const std::vector<int>& pos_tails, const std::vector<int>& pos_heads)
+    const std::vector<int>& pos_tails, const std::vector<int>& pos_heads,
+    const long long max_triangles = 0)
 {
     // Build adjacency set
     std::set<std::pair<int,int>> pos_adj;
@@ -148,10 +153,12 @@ inline std::vector<std::tuple<int,int,int>> brute_force_quadrangles(
     };
 
     std::set<std::tuple<int,int,int>> result_set;
+    long long num_before = 0;
     for (size_t i = 0; i < rep_tails.size(); ++i)
     {
         const int u = rep_tails[i];
         const int v = rep_heads[i];
+        std::vector<std::tuple<int,int,int>> edge_triangles;
         for (int w : adj[u])
         {
             for (int m : adj[w])
@@ -159,10 +166,13 @@ inline std::vector<std::tuple<int,int,int>> brute_force_quadrangles(
                 if (m == u || m == w) continue;
                 if (!pos_adj.count({m, v})) continue;
                 // Found quadrangle u-w-m-v
-                result_set.insert(sorted_tri(u, v, w));
-                result_set.insert(sorted_tri(v, w, m));
+                edge_triangles.push_back(sorted_tri(u, v, w));
+                edge_triangles.push_back(sorted_tri(v, w, m));
             }
         }
+        if (max_triangles == 0 || num_before + (long long)edge_triangles.size() <= max_triangles)
+            result_set.insert(edge_triangles.begin(), edge_triangles.end());
+        num_before += edge_triangles.size();
     }
 
     std::vector<std::tuple<int,int,int>> result(result_set.begin(), result_set.end());
@@ -233,9 +243,59 @@ void test_quad_random_graphs()
     }
 }
 
+// Graphs with hubs (a few nodes adjacent to most others, as the large clusters of contracted graphs), where the
+// neighbourhood intersections of the search take the binary search path, and the cap on the number of triangles.
+template<template<typename> class VectorType>
+void test_quad_hubs_and_cap()
+{
+    for (int num_hubs : {1, 2, 4})
+    {
+        const int n = 300;
+        std::mt19937 gen(7 + num_hubs);
+        std::uniform_real_distribution<float> u01(0.0f, 1.0f);
+        std::vector<int> pos_tails, pos_heads, neg_tails, neg_heads;
+        std::vector<float> pos_costs_vec, neg_costs_vec;
+        for (int i = 0; i < n; ++i)
+        for (int j = i + 1; j < n; ++j)
+        {
+            const bool hub_edge = i < num_hubs;
+            const float r = u01(gen);
+            if (hub_edge && j < num_hubs)        // hubs repel each other
+                { neg_tails.push_back(j); neg_heads.push_back(i); neg_costs_vec.push_back(-1.0f - r); }
+            else if (r < (hub_edge ? 0.8f : 0.03f))
+                { pos_tails.push_back(i); pos_heads.push_back(j); pos_costs_vec.push_back(0.1f + u01(gen)); }
+            else if (r > (hub_edge ? 0.9f : 0.98f))
+                { neg_tails.push_back(i); neg_heads.push_back(j); neg_costs_vec.push_back(-0.1f - u01(gen)); }
+        }
+
+        auto [offsets, col_ids, csr_costs] = build_positive_csr<VectorType>(n, pos_tails, pos_heads, pos_costs_vec);
+        VectorType<int> rep_tails(neg_tails.begin(), neg_tails.end());
+        VectorType<int> rep_heads(neg_heads.begin(), neg_heads.end());
+        VectorType<float> rep_costs(neg_costs_vec.begin(), neg_costs_vec.end());
+
+        for (const long long max_triangles : {0LL, 2LL, 500LL, 20000LL, 200000LL})
+        {
+            auto [v1, v2, v3, strength] = find_quadrangles<VectorType>(
+                rep_tails, rep_heads, offsets, col_ids, csr_costs, rep_costs, max_triangles);
+            thrust::host_vector<int> h_v1(v1), h_v2(v2), h_v3(v3);
+            std::vector<std::tuple<int,int,int>> found;
+            for (size_t i = 0; i < h_v1.size(); ++i)
+                found.push_back({h_v1[i], h_v2[i], h_v3[i]});
+            std::sort(found.begin(), found.end());
+
+            auto expected = brute_force_quadrangles(n, neg_tails, neg_heads, pos_tails, pos_heads, max_triangles);
+            const std::string label = "hubs=" + std::to_string(num_hubs) + " cap=" + std::to_string(max_triangles);
+            test(found.size() == expected.size(), label + ": quad triangle count mismatch ("
+                + std::to_string(found.size()) + " vs " + std::to_string(expected.size()) + ")");
+            test(found == expected, label + ": quad triangle content mismatch");
+        }
+    }
+}
+
 template<template<typename> class VectorType>
 void run_all_find_quadrangles_tests()
 {
+    test_quad_hubs_and_cap<VectorType>();
     test_single_quadrangle<VectorType>();
     test_no_quadrangles<VectorType>();
     test_multiple_quadrangles_one_edge<VectorType>();
