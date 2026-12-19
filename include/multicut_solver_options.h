@@ -7,9 +7,9 @@ struct multicut_solver_options {
     // Dual solver (restarted Halpern PDHG on the LP relaxation, pdhg_dual_solver.h): cycles of at most this
     // length and this many PDHG iterations per separation round for the lower bound / on the contracted graphs.
     int max_cycle_length_lb = 5;
-    int num_dual_itr_lb = 40;
+    int num_dual_itr_lb = 160;
     int max_cycle_length_primal = 4;
-    int num_dual_itr_primal = 20;
+    int num_dual_itr_primal = 80;
     int num_outer_itr_dual = 1;
     float mean_multiplier_mm = 0.05;
     float matching_thresh_crossover_ratio = 0.05;
@@ -20,11 +20,8 @@ struct multicut_solver_options {
     // plus sort scratch, and far more than any graph yields after dedup.
     long long max_raw_triangles = 32 * 1000 * 1000;
     // PDHG primal weight pdhg_omega * mean |cost|, restarts every pdhg_restart_period iterations.
-    float pdhg_omega = 0.03f;
+    float pdhg_omega = 0.1f;
     int pdhg_restart_period = 250;
-    // Rounding costs after PDHG: this many min-marginal passes over the triangle / cut factors of
-    // the final dual (pdhg_lp::decode) move their min-marginals onto the edges (0 = reduced costs).
-    int pdhg_decode = 2;
     // Primal cycle separation in the PDHG lower bound (pdhg_lp::add_primal_cycles): cycles of at most
     // this many edges closed by cut variables inside components of joined variables (0 = off). Like the band and
     // separator options it acts in the initial dual only, not in the duals of the contraction levels.
@@ -56,7 +53,9 @@ struct multicut_solver_options {
     bool sanitize_graph = false;
     bool use_lifted_cut_constraints = true;
     bool lifted_triangle_contraction = true;
-    int local_search_cycles = 0;
+    // one cycle of local search after the contraction in PD and PD+ (BSDS lifted multicut, 200 instances, measured
+    // with 4 rounds: 0.5% lower energy at about 1% more time); off in P
+    int local_search_cycles = 1;
     int local_search_rounds = 100;
     bool local_search_multilevel = false;
     // Fusion: the decomposition of the primal-dual algorithm, that of the purely primal contraction and the
@@ -227,11 +226,6 @@ struct multicut_solver_options {
             "PDHG: new Halpern anchor every this many iterations")
             ->check(CLI::PositiveNumber)
             ->group("Dual solver");
-        app.add_option("--pdhg-decode", pdhg_decode,
-            "PDHG: min-marginal passes that move the factors' min-marginals onto the edges "
-            "for the primal heuristics (0 = reduced costs)")
-            ->check(CLI::NonNegativeNumber)
-            ->group("Dual solver");
         app.add_option("--pdhg-band-slack", pdhg_band_slack,
             "PDHG: band stars, all cycles around an open boundary of the primal iterate in a band of this slack around "
             "the shortest one (-1 = off; 8 in the paper)")
@@ -302,7 +296,6 @@ struct multicut_solver_options {
             ", max_raw_triangles: " + std::to_string(max_raw_triangles) +
             ", pdhg_omega: " + std::to_string(pdhg_omega) +
             ", pdhg_restart_period: " + std::to_string(pdhg_restart_period) +
-            ", pdhg_decode: " + std::to_string(pdhg_decode) +
             ", pdhg_primal_cycles: " + std::to_string(pdhg_primal_cycles) +
             ", pdhg_band_slack: " + std::to_string(pdhg_band_slack) +
             ", pdhg_band_max_dist: " + std::to_string(pdhg_band_max_dist) +
@@ -343,13 +336,14 @@ private:
             num_dual_itr_lb = 0;
             max_cycle_length_primal = 0;
             num_dual_itr_primal = 0;
+            local_search_cycles = 0;
         }
         else if (solver_type == "PD+")
         {
             max_cycle_length_lb = 5;
-            num_dual_itr_lb = 40;
+            num_dual_itr_lb = 160;
             max_cycle_length_primal = 5;
-            num_dual_itr_primal = 40;
+            num_dual_itr_primal = 160;
         }
         else if (solver_type == "D")
         {
@@ -358,6 +352,8 @@ private:
             max_cycle_length_lb = 4;
             num_dual_itr_lb = 200;
             num_outer_itr_dual = 5;
+            // the primal weight of the PD duals (0.1) is tuned for the contraction costs; the bound keeps 0.03
+            pdhg_omega = 0.03f;
             // long cycles around open boundaries and triangles of the primal iterate (separated from round 1 on)
             pdhg_primal_cycles = 32;
             only_compute_lb = true;

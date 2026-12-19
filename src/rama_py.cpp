@@ -131,7 +131,6 @@ PYBIND11_MODULE(rama_py, m) {
         .def_readwrite("local_search_multilevel", &multicut_solver_options::local_search_multilevel)
         .def_readwrite("pdhg_omega", &multicut_solver_options::pdhg_omega)
         .def_readwrite("pdhg_restart_period", &multicut_solver_options::pdhg_restart_period)
-        .def_readwrite("pdhg_decode", &multicut_solver_options::pdhg_decode)
         .def_readwrite("pdhg_primal_cycles", &multicut_solver_options::pdhg_primal_cycles)
         .def("__repr__", [](const multicut_solver_options &a) {
             return a.get_string();

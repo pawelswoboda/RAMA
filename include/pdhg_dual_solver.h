@@ -62,9 +62,9 @@
 // the reflected PDHG operator (as in cuPDLP+): z <- w (2 T(z) - z) + (1 - w) z0, w = (k+1)/(k+2),
 // projected onto the box and y >= 0, with the anchor z0 reset every restart period.
 // Optional: cycles violated by the rounded primal iterate (add_primal_cycles: long cycles around open
-// boundaries, which the cycle search on reduced costs cannot find), and for the primal heuristics a
-// decode of the dual into message passing's factor form (decode: edge costs carrying the factors'
-// min-marginals instead of the plain reduced costs).
+// boundaries, which the cycle search on reduced costs cannot find).
+// For the primal heuristics the dual returns contraction costs (contraction_cost_graph): the reduced costs, and
+// where they vanish, costs from the primal iterate x.
 
 namespace pdhg_detail {
 
@@ -83,87 +83,6 @@ PDHG_HOST_DEVICE inline unsigned long long mix64(unsigned long long z) {
     z = (z ^ (z >> 27)) * 0x94d049bb133111ebULL;
     return z ^ (z >> 31);
 }
-
-// Triangle factor (costs x, y, z of its three edges): min over the 5 partitions with edge x cut
-// minus min with edge x joined.
-PDHG_HOST_DEVICE inline float triangle_min_marginal(const float x, const float y, const float z) {
-    return fminf(x + y + z, fminf(x + y, x + z)) - fminf(0.0f, y + z);
-}
-
-PDHG_HOST_DEVICE inline float triangle_min(const float x, const float y, const float z) {
-    return fminf(fminf(0.0f, x + y + z), fminf(x + y, fminf(x + z, y + z)));
-}
-
-// Cut factor with base costs v[0, nb) and lifted costs v[nb, n): minimum over the labelings in which
-// all lifted edges are cut if all base edges are; entry fidx (-1: none) fixed to fval.
-PDHG_HOST_DEVICE inline float cut_factor_min(const float* v, const int nb, const int n, const int fidx, const int fval) {
-    // not all base edges cut: free entries take min(0, v), one base edge has to stay joined
-    float open = 0.0f, flip = INFINITY;
-    bool joined = false;
-    for (int k = 0; k < nb; ++k) {
-        if (k == fidx) { if (fval == 1) open += v[k]; else joined = true; }
-        else if (v[k] < 0.0f) { open += v[k]; flip = fminf(flip, -v[k]); }
-        else joined = true;
-    }
-    for (int k = nb; k < n; ++k)
-        open += k == fidx ? (fval == 1 ? v[k] : 0.0f) : fminf(0.0f, v[k]);
-    if (!joined) open += flip;
-    // all base edges cut, hence all lifted edges cut
-    float all = INFINITY;
-    if (!(fidx >= 0 && fval == 0)) {
-        all = 0.0f;
-        for (int k = 0; k < n; ++k) all += v[k];
-    }
-    return fminf(open, all);
-}
-
-// The aggregates of cut_factor_min, kept up to date while the entries of a factor change one at a time,
-// so that a sweep over all its min-marginals takes O(n) instead of O(n^2) (cut factors on the contracted
-// graphs of large instances have thousands of entries): the sum over min(0, v), the sum over v, the number
-// of non-negative base entries and the two smallest -v of the negative base entries.
-struct cut_factor_sums {
-    double neg = 0.0, all = 0.0;
-    int nonneg_b = 0;
-    float f1 = INFINITY, f2 = INFINITY;
-    int i1 = -1, i2 = -1;
-
-    PDHG_HOST_DEVICE cut_factor_sums(const float* v, const int nb, const int n) {
-        for (int k = 0; k < n; ++k) {
-            neg += fminf(0.0f, v[k]);
-            all += v[k];
-            if (k < nb && v[k] >= 0.0f) ++nonneg_b;
-        }
-        scan_flip(v, nb);
-    }
-    PDHG_HOST_DEVICE void insert_flip(const float x, const int k) {
-        if (x < f1) { f2 = f1; i2 = i1; f1 = x; i1 = k; }
-        else if (x < f2) { f2 = x; i2 = k; }
-    }
-    PDHG_HOST_DEVICE void scan_flip(const float* v, const int nb) {
-        f1 = f2 = INFINITY; i1 = i2 = -1;
-        for (int k = 0; k < nb; ++k)
-            if (v[k] < 0.0f) insert_flip(-v[k], k);
-    }
-    // cut_factor_min(v, nb, n, q, fval) for an entry q >= 0
-    PDHG_HOST_DEVICE float min_with(const float* v, const int nb, const int q, const int fval) const {
-        const bool base = q < nb;
-        double open = neg - fminf(0.0f, v[q]) + (fval == 1 ? v[q] : 0.0f);
-        const bool joined = (base && fval == 0) || nonneg_b - (base && v[q] >= 0.0f ? 1 : 0) > 0;
-        if (!joined) open += q == i1 ? f2 : f1;
-        return fval == 1 ? (float)fmin(open, all) : (float)open;
-    }
-    // v[q] <- x
-    PDHG_HOST_DEVICE void set(float* v, const int nb, const int q, const float x) {
-        const float old = v[q];
-        v[q] = x;
-        neg += fminf(0.0f, x) - fminf(0.0f, old);
-        all += x - old;
-        if (q >= nb) return;
-        nonneg_b += (x >= 0.0f ? 1 : 0) - (old >= 0.0f ? 1 : 0);
-        if (q == i1 || q == i2) scan_flip(v, nb);
-        else if (x < 0.0f) insert_flip(-x, q);
-    }
-};
 
 // Row entries and column entries store index and coefficient (+-1) in one int: i for +1, ~i for -1.
 PDHG_HOST_DEVICE inline int sidx(const int q) { return q >= 0 ? q : ~q; }
@@ -291,8 +210,8 @@ struct pdhg_lp {
     VectorType<float> tau, sigma;
     // Triangles already present (sorted, for deduplication).
     VectorType<int> tri_a, tri_b, tri_c;
-    // Factors for decode(): first of the 3 rows of every triangle, row ranges of cut / ring factors.
-    VectorType<int> tri_row0, cf_row_begin, cf_row_end;
+    // First of the 3 rows of every triangle.
+    VectorType<int> tri_row0;
     // Band star triangles with two rows (the potential inequalities of the shortest path LP from the root u):
     // sorted (u, w, w') with w < w' for deduplication, first of the two rows.
     VectorType<int> star_u, star_w, star_w2, star_row0;
@@ -331,10 +250,9 @@ struct pdhg_lp {
     double bound_of(const VectorType<float>& yv);
     bool iterate(const int k, double* best_lb = nullptr);
     void restart();
-    double decode(const int passes);
     Graph<VectorType> reduced_cost_graph() const;   // without hidden variables
     Graph<VectorType> value_graph(const VectorType<float>& vals) const;   // visible variables with costs vals
-    Graph<VectorType> rounding_cost_graph() const;  // costs from the primal x, without hidden variables
+    Graph<VectorType> contraction_cost_graph() const;   // costs for the contraction, without hidden variables
 };
 
 template<template<typename> class VectorType>
@@ -608,26 +526,7 @@ int pdhg_lp<VectorType>::add_factor_rows(const LiftedCutFactors<VectorType>& f,
             });
     }
     add_edges(keys);
-    const int old_rows = num_rows();
     add_rows(keys, coefs, sizes, rhs);
-    {   // row ranges of the factors with kept rows (the kept rows of a factor are consecutive)
-        VectorType<int> rb(f.num_factors), re(f.num_factors);
-        thrust::lower_bound(kq.begin(), kq.end(), f.lifted_offsets.begin(), f.lifted_offsets.end() - 1, rb.begin());
-        thrust::lower_bound(kq.begin(), kq.end(), f.lifted_offsets.begin() + 1, f.lifted_offsets.end(), re.begin());
-        auto shift = [old_rows] PDHG_HOST_DEVICE (const int r) { return old_rows + r; };
-        thrust::transform(rb.begin(), rb.end(), rb.begin(), shift);
-        thrust::transform(re.begin(), re.end(), re.begin(), shift);
-        auto src = thrust::make_zip_iterator(thrust::make_tuple(rb.begin(), re.begin()));
-        const int old_f = cf_row_begin.size();
-        cf_row_begin.resize(old_f + f.num_factors);
-        cf_row_end.resize(old_f + f.num_factors);
-        auto dst = thrust::make_zip_iterator(thrust::make_tuple(cf_row_begin.begin() + old_f, cf_row_end.begin() + old_f));
-        auto dend = thrust::copy_if(src, src + f.num_factors, dst,
-            [] PDHG_HOST_DEVICE (const thrust::tuple<int,int>& r) { return thrust::get<0>(r) < thrust::get<1>(r); });
-        const int nf = std::distance(dst, dend);
-        cf_row_begin.resize(old_f + nf);
-        cf_row_end.resize(old_f + nf);
-    }
     return nk;
 }
 
@@ -1194,7 +1093,7 @@ int pdhg_lp<VectorType>::prune_hidden_triangles()
         mu.resize(nm); mw.resize(nm); mw2.resize(nm);
         thrust::swap(star_u, mu); thrust::swap(star_w, mw); thrust::swap(star_w2, mw2);
     }
-    // triangle and factor row references
+    // triangle row references
     {
         VectorType<int> nt0(nt - nd);
         auto e = thrust::copy_if(tri_row0.begin(), tri_row0.end(), drop.begin(), nt0.begin(),
@@ -1207,10 +1106,6 @@ int pdhg_lp<VectorType>::prune_hidden_triangles()
             [] PDHG_HOST_DEVICE (const int d) { return d == 0; }), ns0.end());
         thrust::transform(ns0.begin(), ns0.end(), ns0.begin(), [=] PDHG_HOST_DEVICE (const int q) { return nr_ptr[q]; });
         thrust::swap(star_row0, ns0);
-        auto remap = [&](VectorType<int>& v) {
-            thrust::transform(v.begin(), v.end(), v.begin(), [=] PDHG_HOST_DEVICE (const int q) { return nr_ptr[q]; });
-        };
-        remap(cf_row_begin); remap(cf_row_end);
     }
     // entries and per-row arrays
     {
@@ -1453,145 +1348,6 @@ void pdhg_lp<VectorType>::restart()
     thrust::copy(y.begin(), y.end(), y0.begin());
 }
 
-// Rounding costs from the dual point y_best (g must hold c + A^T y_best). With y, the costs split
-// into c = g + sum_f theta_f (+ the rows not in factors, i.e. band star and 2-partition rows, which stay in g), where
-// theta_f = -A_f^T y_f is the part of factor f (a triangle with its 3 rows, or a cut / ring factor
-// with one row per lifted edge); min over the labelings of f of theta_f >= -b_f.y_f. This is the
-// overparametrized (factor) form of the dual that message passing works in. The primal heuristics
-// continue on the edge costs and drop the factor parts, which for the LP dual hold all of the row
-// information (message passing instead keeps the factor residuals small); at an (approximately)
-// optimal y the reduced costs are moreover 0 on many edges. theta_f alone has min-marginals >= 0
-// (0 unless two rows of a triangle are tight), so every pass is a message passing iteration: edges
-// distribute g to their factors and the factors send their min-marginals back, so that g holds what
-// the factors know. The bound does not decrease.
-// Returns the lower bound of the resulting reparametrization; the decoded costs are left in g.
-template<template<typename> class VectorType>
-double pdhg_lp<VectorType>::decode(const int passes)
-{
-    const int nt = tri_row0.size(), ncf = cf_row_begin.size(), nf = nt + ncf, m = num_edges();
-    if (nf == 0 || passes <= 0) return bound_of(y_best);
-    const int* ro = thrust::raw_pointer_cast(row_offsets.data());
-    const int* ee = thrust::raw_pointer_cast(ent_edge.data());
-    const float* yb = thrust::raw_pointer_cast(y_best.data());
-    const int* tr = thrust::raw_pointer_cast(tri_row0.data());
-    const int* cb = thrust::raw_pointer_cast(cf_row_begin.data());
-    const int* ce = thrust::raw_pointer_cast(cf_row_end.data());
-    // factor entries in CSR: triangles (pairs ab, ac, bc), cut factors (base edges, then lifted edges)
-    VectorType<int> fsize(nf), foff(nf + 1), fnb(nf);
-    thrust::transform(thrust::make_counting_iterator(0), thrust::make_counting_iterator(nf), fsize.begin(),
-        [=] PDHG_HOST_DEVICE (const int f) {
-            if (f < nt) return 3;
-            const int k = f - nt;
-            return ro[cb[k] + 1] - ro[cb[k]] - 1 + ce[k] - cb[k];
-        });
-    thrust::transform(thrust::make_counting_iterator(0), thrust::make_counting_iterator(nf), fnb.begin(),
-        [=] PDHG_HOST_DEVICE (const int f) { return f < nt ? 3 : ro[cb[f - nt] + 1] - ro[cb[f - nt]] - 1; });
-    foff[0] = 0;
-    thrust::inclusive_scan(fsize.begin(), fsize.end(), foff.begin() + 1);
-    const int nnz = foff[nf];
-    VectorType<int> fe_edge(nnz);
-    VectorType<float> fe_cost(nnz), fe_delta(nnz);
-    const int* fo = thrust::raw_pointer_cast(foff.data());
-    const int* nbp = thrust::raw_pointer_cast(fnb.data());
-    int* fe_e = thrust::raw_pointer_cast(fe_edge.data());
-    float* fe_c = thrust::raw_pointer_cast(fe_cost.data());
-    float* fe_d = thrust::raw_pointer_cast(fe_delta.data());
-    thrust::for_each(thrust::make_counting_iterator(0), thrust::make_counting_iterator(nf),
-        [=] PDHG_HOST_DEVICE (const int f) {
-            const int o = fo[f];
-            if (f < nt) {   // theta_q = -(y_q - sum of the other two)
-                const int r = tr[f];
-                const float s = yb[r] + yb[r + 1] + yb[r + 2];
-                for (int q = 0; q < 3; ++q) { fe_e[o + q] = pdhg_detail::sidx(ee[ro[r] + q]); fe_c[o + q] = s - 2.0f * yb[r + q]; }
-                return;
-            }
-            const int k = f - nt, nb = nbp[f];
-            float ysum = 0.0f;
-            for (int r = cb[k]; r < ce[k]; ++r) {
-                ysum += yb[r];
-                fe_e[o + nb + r - cb[k]] = pdhg_detail::sidx(ee[ro[r + 1] - 1]);
-                fe_c[o + nb + r - cb[k]] = yb[r];
-            }
-            for (int q = 0; q < nb; ++q) { fe_e[o + q] = pdhg_detail::sidx(ee[ro[cb[k]] + q]); fe_c[o + q] = -ysum; }
-        });
-    // entries grouped by edge, and the number of factor entries of every edge
-    VectorType<int> perm(nnz), sorted_edge(fe_edge);
-    thrust::sequence(perm.begin(), perm.end());
-    thrust::stable_sort_by_key(sorted_edge.begin(), sorted_edge.end(), perm.begin());
-    VectorType<int> uedge(nnz), ucount(nnz);
-    auto uend = thrust::reduce_by_key(sorted_edge.begin(), sorted_edge.end(), thrust::make_constant_iterator(1),
-                                      uedge.begin(), ucount.begin());
-    const int nu = std::distance(uedge.begin(), uend.first);
-    VectorType<int> count(m, 0);
-    thrust::scatter(ucount.begin(), ucount.begin() + nu, uedge.begin(), count.begin());
-    const int* cnt = thrust::raw_pointer_cast(count.data());
-    float* g_ptr = thrust::raw_pointer_cast(g.data());
-    VectorType<float> sorted_delta(nnz), usum(nnz);
-    for (int pass = 0; pass < passes; ++pass)
-    {
-        // edges distribute their costs to their factors
-        thrust::for_each(thrust::make_counting_iterator(0), thrust::make_counting_iterator(nnz),
-            [=] PDHG_HOST_DEVICE (const int q) { fe_c[q] += g_ptr[fe_e[q]] / (float)cnt[fe_e[q]]; });
-        thrust::for_each(thrust::make_counting_iterator(0), thrust::make_counting_iterator(m),
-            [=] PDHG_HOST_DEVICE (const int e) { if (cnt[e] > 0) g_ptr[e] = 0.0f; });
-        // factors send min-marginals to their edges (sequential schedules of message passing)
-        thrust::for_each(thrust::make_counting_iterator(0), thrust::make_counting_iterator(nf),
-            [=] PDHG_HOST_DEVICE (const int f) {
-                const int o = fo[f], n = fo[f + 1] - o;
-                float* v = fe_c + o;
-                float* d = fe_d + o;
-                for (int q = 0; q < n; ++q) d[q] = 0.0f;
-                if (f < nt) {
-                    const int idx[6] = {0, 1, 2, 0, 1, 0};
-                    const float frac[6] = {1.0f / 3.0f, 0.5f, 1.0f, 0.5f, 1.0f, 1.0f};
-                    for (int s = 0; s < 6; ++s) {
-                        const int q = idx[s];
-                        const float mm = frac[s] * pdhg_detail::triangle_min_marginal(v[q], v[(q + 1) % 3], v[(q + 2) % 3]);
-                        v[q] -= mm; d[q] += mm;
-                    }
-                    return;
-                }
-                const int nb = nbp[f];
-                pdhg_detail::cut_factor_sums a(v, nb, n);
-                for (int round = 0; round < 3; ++round) {
-                    const float damping = round < 2 ? 0.5f : 1.0f;
-                    for (int q = 0; q < n; ++q) {
-                        const float mm = damping * (a.min_with(v, nb, q, 1) - a.min_with(v, nb, q, 0));
-                        a.set(v, nb, q, v[q] - mm); d[q] += mm;
-                    }
-                }
-            });
-        thrust::gather(perm.begin(), perm.end(), fe_delta.begin(), sorted_delta.begin());
-        thrust::reduce_by_key(sorted_edge.begin(), sorted_edge.end(), sorted_delta.begin(),
-                              thrust::make_discard_iterator(), usum.begin());
-        const int* ue = thrust::raw_pointer_cast(uedge.data());
-        const float* us = thrust::raw_pointer_cast(usum.data());
-        thrust::for_each(thrust::make_counting_iterator(0), thrust::make_counting_iterator(nu),
-            [=] PDHG_HOST_DEVICE (const int u) { g_ptr[ue[u]] += us[u]; });
-    }
-    // bound: edges + factor minima - b.y of the rows outside the factors (band star rows)
-    const double edge_part = thrust::transform_reduce(g.begin(), g.end(),
-        [] PDHG_HOST_DEVICE (const float v) -> double { return v < 0.0f ? (double)v : 0.0; }, 0.0, thrust::plus<double>());
-    const double factor_part = thrust::transform_reduce(thrust::make_counting_iterator(0), thrust::make_counting_iterator(nf),
-        [=] PDHG_HOST_DEVICE (const int f) -> double {
-            const float* v = fe_c + fo[f];
-            return f < nt ? pdhg_detail::triangle_min(v[0], v[1], v[2])
-                          : pdhg_detail::cut_factor_min(v, nbp[f], fo[f + 1] - fo[f], -1, 0);
-        }, 0.0, thrust::plus<double>());
-    double rest = 0.0;   // b.y of all rows minus the cut factor rows
-    {
-        const float* b_ptr = thrust::raw_pointer_cast(b.data());
-        VectorType<int> in_factor(num_rows(), 0);
-        int* inf = thrust::raw_pointer_cast(in_factor.data());
-        thrust::for_each(thrust::make_counting_iterator(0), thrust::make_counting_iterator(ncf),
-            [=] PDHG_HOST_DEVICE (const int k) { for (int r = cb[k]; r < ce[k]; ++r) inf[r] = 1; });
-        rest = thrust::transform_reduce(thrust::make_counting_iterator(0), thrust::make_counting_iterator(num_rows()),
-            [=] PDHG_HOST_DEVICE (const int r) -> double { return inf[r] ? 0.0 : (double)b_ptr[r] * (double)yb[r]; },
-            0.0, thrust::plus<double>());
-    }
-    return edge_part + factor_part - rest;
-}
-
 template<template<typename> class VectorType>
 Graph<VectorType> pdhg_lp<VectorType>::reduced_cost_graph() const
 {
@@ -1630,21 +1386,28 @@ Graph<VectorType> pdhg_lp<VectorType>::value_graph(const VectorType<float>& g) c
     return Graph<VectorType>(num_nodes, std::move(tails), std::move(heads), std::move(costs));
 }
 
-// Costs for rounding the primal x by contraction: attractive costs c are scaled by 1 - 2x (kept where the
-// LP joins, made repulsive where it cuts), repulsive costs are kept. Contraction on these costs closes the
-// contours of the LP optimum, whose cut sets often have bridges (cut paths inside one component).
+// Costs for the contraction: the reduced costs g = c + A^T y of the best dual point, except where they vanish
+// (|g| <= 0.01 mean |c|): there the dual does not tell whether the edge is joined, and the primal iterate x decides
+// instead: attractive costs c are scaled by 1 - 2x (kept where the LP joins, made repulsive where it cuts), repulsive
+// costs are kept where the LP cuts (x >= 1/2) and replaced by the reduced costs where it joins, and triangulation
+// chords (cost 0) stay at 0.
 template<template<typename> class VectorType>
-Graph<VectorType> pdhg_lp<VectorType>::rounding_cost_graph() const
+Graph<VectorType> pdhg_lp<VectorType>::contraction_cost_graph() const
 {
     const int m = num_edges();
+    const double mean_abs = m > 0 ? thrust::transform_reduce(c.begin(), c.end(),
+        [] PDHG_HOST_DEVICE (const float v) -> double { return fabs(v); }, 0.0, thrust::plus<double>()) / m : 0.0;
+    const float small = 0.01f * (float)mean_abs;
     VectorType<int> tails(m), heads(m);
     VectorType<float> costs(m);
-    auto in = thrust::make_zip_iterator(thrust::make_tuple(ekey.begin(), c.begin(), x.begin()));
+    auto in = thrust::make_zip_iterator(thrust::make_tuple(ekey.begin(), c.begin(), x.begin(), g.begin()));
     auto out = thrust::make_zip_iterator(thrust::make_tuple(tails.begin(), heads.begin(), costs.begin()));
     auto end = thrust::transform_if(in, in + m, hidden.begin(), out,
-        [] PDHG_HOST_DEVICE (const thrust::tuple<long long,float,float>& t) {
-            const float cc = thrust::get<1>(t), xx = thrust::get<2>(t);
-            const float r = cc > 0.0f ? cc * (1.0f - 2.0f * xx) : cc;
+        [small] PDHG_HOST_DEVICE (const thrust::tuple<long long,float,float,float>& t) {
+            const float cc = thrust::get<1>(t), xx = thrust::get<2>(t), gg = thrust::get<3>(t);
+            float r = gg;
+            if (fabsf(gg) <= small)
+                r = cc > 0.0f ? cc * (1.0f - 2.0f * xx) : (cc < 0.0f && xx < 0.5f ? gg : cc);
             return thrust::make_tuple(pdhg_detail::key_first(thrust::get<0>(t)), pdhg_detail::key_second(thrust::get<0>(t)), r);
         },
         [] PDHG_HOST_DEVICE (const int h) { return h == 0; });
@@ -1653,9 +1416,8 @@ Graph<VectorType> pdhg_lp<VectorType>::rounding_cost_graph() const
     return Graph<VectorType>(num_nodes, std::move(tails), std::move(heads), std::move(costs));
 }
 
-// Dual solver: G is the union graph on input and holds the reduced costs
-// (on the union graph plus triangulation chords) on output. Returns the best lower bound. If rounding_G is
-// given, it receives the rounding costs (rounding_cost_graph) of the final primal iterate.
+// Dual solver: G is the union graph on input and holds the contraction costs (contraction_cost_graph, on the union
+// graph plus triangulation chords) on output. Returns the best lower bound.
 template<template<typename> class VectorType>
 double pdhg_dual_solver(Graph<VectorType>& G,
                         const Graph<VectorType>& base_G,
@@ -1667,9 +1429,7 @@ double pdhg_dual_solver(Graph<VectorType>& G,
                         const long long max_raw_triangles = 0,
                         const float omega_scale = 0.03f,
                         const int restart_period = 250,
-                        const int decode_passes = 0,
                         const int primal_cycle_len = 0,
-                        Graph<VectorType>* rounding_G = nullptr,
                         const pdhg_band_options& band = pdhg_band_options())
 {
     MEASURE_CUMULATIVE_FUNCTION_EXECUTION_TIME;
@@ -1688,11 +1448,7 @@ double pdhg_dual_solver(Graph<VectorType>& G,
     }
     double best_lb = lp.bound_of(lp.y);
     if (num_iter == 0 || num_outer_itr == 0 || (max_cycle_length < 3 && !use_cut_factors))
-    {
-        if (rounding_G)
-            *rounding_G = lp.rounding_cost_graph();
         return best_lb;
-    }
 
     const bool separators = band.separators > 0 && lifted_G.num_directed_edges() > 0 && base_G.num_directed_edges() > 0;
     HopPairs<VectorType> separator_hop;
@@ -1815,7 +1571,7 @@ double pdhg_dual_solver(Graph<VectorType>& G,
             lp.ga = VectorType<float>(lp.num_edges(), 0.0f);
         // No separation follows the last round of a bound computation: it runs twice as long (the earlier rounds must
         // not: a more converged dual has more zero reduced costs, and the separation finds fewer rows).
-        const int round_iter = (num_outer_itr > 1 && outer == num_outer_itr - 1 && !rounding_G) ? 2 * num_iter : num_iter;
+        const int round_iter = (num_outer_itr > 1 && outer == num_outer_itr - 1) ? 2 * num_iter : num_iter;
         for (int it = 0; it < round_iter; ++it)
         {
             // From the second round on, the rows the iterations can do without sleep (pdhg_lp::update_sleep),
@@ -1858,27 +1614,17 @@ double pdhg_dual_solver(Graph<VectorType>& G,
                       << " ms\n";
     }
     if (lp.num_rows() > 0)
-    {
         lp.compute_reduced_costs(lp.y_best);
-        if (decode_passes > 0)
-        {
-            const double decoded_lb = lp.decode(decode_passes);
-            if (verbose)
-                std::cout << "pdhg decode (" << decode_passes << " passes): lower bound " << decoded_lb << "\n";
-        }
-    }
-    if (rounding_G)
-        *rounding_G = lp.rounding_cost_graph();
-    G = lp.reduced_cost_graph();
+    G = lp.contraction_cost_graph();
     return best_lb;
 }
 
 extern template
 double pdhg_dual_solver<thrust::host_vector>(
     Graph<thrust::host_vector>&, const Graph<thrust::host_vector>&, const Graph<thrust::host_vector>&,
-    bool, int, int, int, float, bool, long long, float, int, int, int, Graph<thrust::host_vector>*, const pdhg_band_options&);
+    bool, int, int, int, float, bool, long long, float, int, int, const pdhg_band_options&);
 
 extern template
 double pdhg_dual_solver<thrust::device_vector>(
     Graph<thrust::device_vector>&, const Graph<thrust::device_vector>&, const Graph<thrust::device_vector>&,
-    bool, int, int, int, float, bool, long long, float, int, int, int, Graph<thrust::device_vector>*, const pdhg_band_options&);
+    bool, int, int, int, float, bool, long long, float, int, int, const pdhg_band_options&);

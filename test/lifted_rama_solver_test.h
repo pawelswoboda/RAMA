@@ -645,8 +645,8 @@ void test_lifted_two_partitions()
 template<template<typename> class VectorType>
 void test_pdhg_dual()
 {
-    // The PDHG lower bound must be valid (lb <= optimum <= obj), with and without
-    // decoded rounding costs, and must not be worse than the trivial bound (sum of negative costs).
+    // The PDHG lower bound must be valid (lb <= optimum <= obj) and must not be worse than the trivial bound
+    // (sum of negative costs).
     for (unsigned seed = 0; seed < 8; ++seed)
     {
         RandomGraph g = generate_random_graph(8, 0.35, 0.5, seed);
@@ -669,8 +669,7 @@ void test_pdhg_dual()
         for (const float c : h.costs) trivial += std::min(c, 0.0f);
         for (const float c : h.lifted_costs) trivial += std::min(c, 0.0f);
 
-        for (const int decode : {0, 2})
-        {
+        {   // PD
             Graph<VectorType> base_G(h.num_nodes, h.tails.begin(), h.tails.end(),
                                      h.heads.begin(), h.heads.end(), h.costs.begin(), h.costs.end());
             Graph<VectorType> lifted_G(h.num_nodes, h.lifted_tails.begin(), h.lifted_tails.end(),
@@ -678,7 +677,6 @@ void test_pdhg_dual()
                                        h.lifted_costs.begin(), h.lifted_costs.end());
             multicut_solver_options opts("PD");
             opts.verbose = false;
-            opts.pdhg_decode = decode;
             auto [node_mapping, lb, timeline] = rama_solver<VectorType>(base_G, lifted_G, opts);
             const double obj = lifted_objective<VectorType>(node_mapping, h);
             test(lb <= opt + 1e-3, "pdhg: lower bound must not exceed the optimum");
@@ -751,7 +749,7 @@ void test_pdhg_factor_rows_dedup()
     lp.init(union_G, 0.03f);
     test(lp.add_factor_rows(f, base_G, lifted_G) == 1, "pdhg: the first factor row must be added");
     test(lp.add_factor_rows(f, base_G, lifted_G) == 0, "pdhg: a known factor row must not be added again");
-    test(lp.num_rows() == 1 && (int)lp.cf_row_begin.size() == 1, "pdhg: one row and one factor expected");
+    test(lp.num_rows() == 1, "pdhg: one row expected");
 }
 
 template<template<typename> class VectorType>

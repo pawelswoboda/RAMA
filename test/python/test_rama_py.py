@@ -76,7 +76,9 @@ def test_cpu_bounds_bracket_optimum():
 def test_cpu_local_search_never_worse():
     for seed in range(5):
         i, j, costs = random_graph(50, 200, seed)
-        _, _, obj = check_solution(rama_py.rama_cpu, 50, i, j, costs, rama_py.multicut_solver_options("PD"))
+        opts = rama_py.multicut_solver_options("PD")
+        opts.local_search_cycles = 0
+        _, _, obj = check_solution(rama_py.rama_cpu, 50, i, j, costs, opts)
         opts = rama_py.multicut_solver_options("PD")
         opts.local_search_cycles = 5
         opts.local_search_multilevel = True
