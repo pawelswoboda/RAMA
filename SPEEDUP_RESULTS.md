@@ -1,6 +1,6 @@
-# Lifted multicut: two speedups with identical output
+# Lifted multicut: speedups
 
-Two changes to the lifted multicut solver on top of commit `e3e1ddb`. Neither changes what the solver computes: on every image measured below, energy, lower bound and label file are the same as before.
+Changes to the lifted multicut solver on top of commit `e3e1ddb`. The first two do not change what the solver computes: on every image measured in their sections, energy, lower bound and label file are the same as before. The third replaces message passing in the dual solver and changes the decompositions; it is measured separately at the end.
 
 ## Changes
 
@@ -36,3 +36,20 @@ Min-label propagation needed a number of iterations that grows with the diameter
 | D (lower bound only) | 2.70 s | 2.43 s | 1.11 | 1.05 / 1.35 | lower bounds equal on 24 of 24 |
 
 The 24 images are every tenth of the 200 test images plus 17067, 100007, 104010 and 123057. Their PD row is taken from the run on all 200 images.
+
+## Contraction costs without message passing (commit `230bebd`)
+
+On every contraction level, PD turns the PDHG dual into edge costs for the contraction. This was done by two min-marginal passes over the triangle and cut factors (message passing). Now the costs come from PDHG itself: the reduced costs g = c + A^T y of the best dual point where |g| > 1% of the mean |c|; where they vanish, the primal iterate x decides (attractive costs c (1 - 2x); repulsive costs kept where the LP cuts the edge and replaced by the reduced costs where it joins it; triangulation chords 0). For a usable primal iterate, PDHG runs 160 instead of 40 iterations in the first dual and 80 instead of 20 on every level, with primal weight 0.1 instead of 0.03. PD and PD+ now run one cycle of local search after the contraction.
+
+Same setup as above, against commit `5f38f0f`, both measured in the same run. Energies are sums over the images (lower is better), the interval is a 95% paired bootstrap interval over the images.
+
+| PD | time per image (mean) | speedup | smallest / largest speedup | energy | lower bound |
+|---|---:|---:|---:|---|---|
+| before, 200 images | 1.47 s | | | -5,651,068 | -7,136,299 |
+| after, 200 images | 0.83 s | 1.65 | 0.21 / 8.62 | -5,682,318: -0.55% (-0.79% .. -0.32%), lower on 153, higher on 44 | -6,914,853: 3.1% higher |
+| PD `--fusion`, 24 images | 4.99 s -> 4.22 s | 1.16 | 0.96 / 1.55 | -694,595 -> -694,653: -0.01% (-0.35% .. +0.42%) | |
+
+- The lower energy comes from the local search: against the version with message passing and the same cycle of local search (4 rounds), the new version is 0.08% lower (-0.31% .. +0.15%), i.e. on par. Without the local search it would be slightly worse (by an estimated 0.2% to 0.4%).
+- The tighter lower bound comes from the additional iterations in the first dual.
+- One image (20069) gets slower, 2.8 s -> 13.2 s; the cause is the primal weight 0.1 (in the development runs it took 0.6 s with 0.03).
+- PD+ was not measured.
