@@ -54,16 +54,18 @@ Same setup as above, against commit `5f38f0f`, both measured in the same run. En
 - One image (20069) gets slower, 2.8 s -> 13.2 s; the cause is the primal weight 0.1 (in the development runs it took 0.6 s with 0.03).
 - PD+ was not measured.
 
-## Other datasets, preset PD
+## All datasets, preset PD
 
-All three changes (commit `230bebd`) against before (commit `e3e1ddb`) on plain multicut instances of the Structured Prediction Problem Archive (knott-3d, OpenGM image segmentation, modularity clustering, Cityscapes) and on lifted multicut instances of the 380 meshes of the Princeton segmentation benchmark (lifting distance 8). Setup as above; times are means per instance, speedups geometric means, energies sums over the instances with 95% paired bootstrap intervals.
+All three changes (commit `230bebd`) against before (commit `e3e1ddb`) on the 200 BSDS images, on plain multicut instances of the Structured Prediction Problem Archive (knott-3d, OpenGM image segmentation, modularity clustering, Cityscapes) and on lifted multicut instances of the 380 meshes of the Princeton segmentation benchmark (lifting distance 8). Setup as above; times are means per instance, speedups geometric means, energies sums over the instances with 95% paired bootstrap intervals.
 
 | dataset | instances | edges (median) | before | after | speedup | smallest / largest speedup | energy | lower bound |
 |---|---:|---:|---:|---:|---:|---:|---|---|
+| BSDS (lifted) | 200 | 3,063,990 | 3.83 s | 0.83 s | 4.13 | 0.30 / 21.57 | -0.55% (-0.79% .. -0.32%), lower on 153, higher on 44 | 3.1% higher |
 | knott-3d | 24 | 29,219 | 0.37 s | 0.32 s | 1.10 | 0.35 / 1.35 | -0.09% (-0.16% .. -0.04%), lower on 19, higher on 3 | 0.3% higher |
 | image segmentation | 100 | 4,276 | 0.12 s | 0.12 s | 1.03 | 0.75 / 1.30 | -0.26% (-0.32% .. -0.21%), lower on 87, higher on 12 | 1.9% higher |
 | modularity clustering | 6 | 4,193 | 0.07 s | 0.07 s | 1.01 | 0.82 / 1.11 | -1.75% (-2.77% .. -0.89%), lower on 5, higher on 0 | 9.9% higher |
 | Cityscapes | 59 | 9,332,736 | 1.73 s | 1.37 s | 1.23 | 0.76 / 2.42 | -0.73% (-0.87% .. -0.62%), lower on 59, higher on 0 | 0.2% higher |
 | meshes (lifted) | 380 | 987,870 | 1.17 s | 1.00 s | 1.19 | 0.74 / 3.16 | -0.11% (-0.48% .. -0.02%), lower on 89, higher on 28 | 1.6% higher |
 
-As on BSDS, the lower energy comes from the local search and the tighter lower bound from the additional iterations.
+- BSDS: before and after are taken from the two runs above (the version with both speedups took 1.45 s and 1.47 s in them); the other datasets were measured in one run.
+- The lower energy comes from the local search, the tighter lower bound from the additional iterations.
