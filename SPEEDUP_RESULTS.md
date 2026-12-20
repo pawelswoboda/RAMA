@@ -69,3 +69,76 @@ All three changes (commit `230bebd`) against before (commit `e3e1ddb`) on the 20
 
 - BSDS: before and after are taken from the two runs above (the version with both speedups took 1.45 s and 1.47 s in them); the other datasets were measured in one run.
 - The lower energy comes from the local search, the tighter lower bound from the additional iterations.
+
+## Comparison with other solvers
+
+LMAMA (commit `230bebd`, preset PD) against RAMA (branch `master`, preset PD, plain multicut only) and the reference CPU implementations of the andres graph library: GAEC (greedy additive edge contraction), KLj (Kernighan-Lin with joins, initialized with GAEC; its time includes GAEC) and, on plain multicut, GEF (greedy edge fixation). On lifted instances, GAEC and KLj are the lifted versions.
+
+- GPU: one RTX 5090. CPU: one core of the AMD EPYC 8224P of the same machine, 8 instances at a time, timeout 1 h per run.
+- time: mean per instance, without reading the instance. time vs LMAMA: geometric mean of time / time of LMAMA (below 1: faster than LMAMA).
+- energy vs LMAMA: sum over the instances relative to LMAMA (positive: worse), with 95% paired bootstrap interval. lower / higher: instances with lower / higher energy than LMAMA.
+- lower bound gap: (best energy any solver found - lower bound) / |lower bound|, summed over the instances. Only LMAMA and RAMA compute lower bounds.
+- The decompositions of LMAMA, GAEC, KLj and GEF were checked for validity and their energies recomputed from the label files (RAMA writes no labels; its energy is the one it reports).
+
+### BSDS (lifted), 200 instances
+
+| solver | hardware | solved | time | time vs LMAMA | energy vs LMAMA | lower / higher | lower bound gap |
+|---|---|---:|---:|---:|---|---|---|
+| LMAMA (PD) | GPU | 200 / 200 | 831 ms |  |  |  | 17.47% |
+| GAEC | CPU | 200 / 200 | 2.62 s | 3.43 | +53.98% (+51.66% .. +56.28%) | 7 / 188 | - |
+| KLj | CPU | 200 / 200 | 87 s | 86 | +3.50% (+2.61% .. +4.56%) | 57 / 137 | - |
+
+### meshes (lifted), 380 instances
+
+| solver | hardware | solved | time | time vs LMAMA | energy vs LMAMA | lower / higher | lower bound gap |
+|---|---|---:|---:|---:|---|---|---|
+| LMAMA (PD) | GPU | 380 / 380 | 997 ms |  |  |  | 4.01% |
+| GAEC | CPU | 380 / 380 | 967 ms | 0.88 | +8.68% (+3.48% .. +27.23%) | 7 / 141 | - |
+| KLj | CPU | 380 / 380 | 1.20 s | 1.07 | +1.39% (+0.54% .. +4.74%) | 25 / 60 | - |
+
+### knott-3d, 24 instances
+
+| solver | hardware | solved | time | time vs LMAMA | energy vs LMAMA | lower / higher | lower bound gap |
+|---|---|---:|---:|---:|---|---|---|
+| LMAMA (PD) | GPU | 24 / 24 | 312 ms |  |  |  | 0.27% |
+| RAMA | GPU | 24 / 24 | 283 ms | 0.77 | +0.35% (+0.25% .. +0.48%) | 0 / 24 | 1.27% |
+| GAEC | CPU | 24 / 24 | 64 ms | 0.11 | +0.28% (+0.18% .. +0.44%) | 1 / 20 | - |
+| KLj | CPU | 24 / 24 | 1.77 s | 0.84 | +0.06% (+0.01% .. +0.12%) | 9 / 12 | - |
+| GEF | CPU | 24 / 24 | 52 ms | 0.09 | +0.39% (+0.29% .. +0.55%) | 0 / 23 | - |
+
+### image segmentation, 100 instances
+
+| solver | hardware | solved | time | time vs LMAMA | energy vs LMAMA | lower / higher | lower bound gap |
+|---|---|---:|---:|---:|---|---|---|
+| LMAMA (PD) | GPU | 100 / 100 | 121 ms |  |  |  | 0.70% |
+| RAMA | GPU | 100 / 100 | 54 ms | 0.44 | +0.93% (+0.79% .. +1.09%) | 1 / 98 | 0.77% |
+| GAEC | CPU | 100 / 100 | 5 ms | 0.03 | +0.18% (+0.14% .. +0.23%) | 16 / 81 | - |
+| KLj | CPU | 100 / 100 | 14 ms | 0.08 | +0.03% (-0.01% .. +0.07%) | 41 / 55 | - |
+| GEF | CPU | 100 / 100 | 5 ms | 0.03 | +0.30% (+0.22% .. +0.39%) | 11 / 87 | - |
+
+### modularity clustering, 6 instances
+
+| solver | hardware | solved | time | time vs LMAMA | energy vs LMAMA | lower / higher | lower bound gap |
+|---|---|---:|---:|---:|---|---|---|
+| LMAMA (PD) | GPU | 6 / 6 | 72 ms |  |  |  | 3.76% |
+| RAMA | GPU | 6 / 6 | 27 ms | 0.37 | +6.75% (+2.52% .. +12.04%) | 0 / 6 | 15.58% |
+| GAEC | CPU | 6 / 6 | 4 ms | 0.05 | +6.17% (+2.49% .. +8.74%) | 1 / 5 | - |
+| KLj | CPU | 6 / 6 | 4 ms | 0.05 | -0.69% (-3.64% .. +0.59%) | 1 / 3 | - |
+| GEF | CPU | 6 / 6 | 2 ms | 0.03 | +8.61% (+4.37% .. +11.66%) | 1 / 5 | - |
+
+### Cityscapes, 59 instances
+
+| solver | hardware | solved | time | time vs LMAMA | energy vs LMAMA | lower / higher | lower bound gap |
+|---|---|---:|---:|---:|---|---|---|
+| LMAMA (PD) | GPU | 59 / 59 | 1.36 s |  |  |  | 2.68% |
+| RAMA | GPU | 59 / 59 | 842 ms | 0.62 | +1.97% (+1.75% .. +2.24%) | 0 / 59 | 3.04% |
+| GAEC | CPU | 59 / 59 | 20 s | 15 | +2.83% (+2.04% .. +3.84%) | 0 / 59 | - |
+| KLj | CPU | 0 / 59 (8 tried, all > 1 h) | > 1 h | > 2627 | | | |
+| GEF | CPU | 59 / 59 | 20 s | 14 | +7.26% (+5.16% .. +9.82%) | 0 / 59 | - |
+
+Summary:
+
+- Large and lifted instances: on BSDS, LMAMA is 86 times faster than KLj and 3.5% better (lower on 137 images, higher on 57); GAEC is 3.4 times slower and 54% worse. On Cityscapes (2.1 million nodes, 9.3 million edges), KLj does not finish within an hour; GAEC takes 15 times as long and is 2.8% worse on every instance.
+- Meshes: as fast as GAEC and KLj and 1.4% better than KLj; 295 of the 380 meshes end with the same energy (132 of them with energy 0).
+- Small plain multicut instances (knott-3d, image segmentation, modularity clustering, up to 30,000 edges): KLj on one CPU core is on par with LMAMA in energy and faster, since the fixed GPU overhead dominates.
+- RAMA is 1.3 to 2.7 times faster than LMAMA, but worse by 0.35% to 6.8% and on 187 of the 189 instances, with weaker lower bounds.
