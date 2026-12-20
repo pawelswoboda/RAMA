@@ -56,17 +56,14 @@ Same setup as above, against commit `5f38f0f`, both measured in the same run. En
 
 ## Other datasets, preset PD
 
-The same comparison on plain multicut instances of the Structured Prediction Problem Archive (knott-3d, OpenGM image segmentation, modularity clustering, Cityscapes) and on lifted multicut instances of the 380 meshes of the Princeton segmentation benchmark (lifting distance 8). Before is commit `e3e1ddb`, + (1) (2) is `5f38f0f` (changes 1 and 2), + (3) is `230bebd` (also the contraction costs without message passing). Setup as above; times are means per instance, speedups geometric means against before, energies sums over the instances with 95% paired bootstrap intervals.
+All three changes (commit `230bebd`) against before (commit `e3e1ddb`) on plain multicut instances of the Structured Prediction Problem Archive (knott-3d, OpenGM image segmentation, modularity clustering, Cityscapes) and on lifted multicut instances of the 380 meshes of the Princeton segmentation benchmark (lifting distance 8). Setup as above; times are means per instance, speedups geometric means, energies sums over the instances with 95% paired bootstrap intervals.
 
-| dataset | instances | edges (median) | before | + (1) (2) | speedup | + (3) | speedup | energy, + (3) against before | lower bound |
-|---|---:|---:|---:|---:|---:|---:|---:|---|---|
-| knott-3d | 24 | 29,219 | 0.37 s | 0.34 s | 1.06 | 0.32 s | 1.10 | -0.09% (-0.16% .. -0.04%), lower on 19, higher on 3 | 0.3% higher |
-| image segmentation | 100 | 4,276 | 0.12 s | 0.12 s | 1.00 | 0.12 s | 1.03 | -0.26% (-0.32% .. -0.21%), lower on 87, higher on 12 | 1.9% higher |
-| modularity clustering | 6 | 4,193 | 0.07 s | 0.07 s | 0.99 | 0.07 s | 1.01 | -1.75% (-2.77% .. -0.89%), lower on 5, higher on 0 | 9.9% higher |
-| Cityscapes | 59 | 9,332,736 | 1.73 s | 1.02 s | 1.64 | 1.37 s | 1.23 | -0.73% (-0.87% .. -0.62%), lower on 59, higher on 0 | 0.2% higher |
-| meshes (lifted) | 380 | 987,870 | 1.17 s | 1.04 s | 1.16 | 1.00 s | 1.19 | -0.11% (-0.48% .. -0.02%), lower on 89, higher on 28 | 1.6% higher |
+| dataset | instances | edges (median) | before | after | speedup | smallest / largest speedup | energy | lower bound |
+|---|---:|---:|---:|---:|---:|---:|---|---|
+| knott-3d | 24 | 29,219 | 0.37 s | 0.32 s | 1.10 | 0.35 / 1.35 | -0.09% (-0.16% .. -0.04%), lower on 19, higher on 3 | 0.3% higher |
+| image segmentation | 100 | 4,276 | 0.12 s | 0.12 s | 1.03 | 0.75 / 1.30 | -0.26% (-0.32% .. -0.21%), lower on 87, higher on 12 | 1.9% higher |
+| modularity clustering | 6 | 4,193 | 0.07 s | 0.07 s | 1.01 | 0.82 / 1.11 | -1.75% (-2.77% .. -0.89%), lower on 5, higher on 0 | 9.9% higher |
+| Cityscapes | 59 | 9,332,736 | 1.73 s | 1.37 s | 1.23 | 0.76 / 2.42 | -0.73% (-0.87% .. -0.62%), lower on 59, higher on 0 | 0.2% higher |
+| meshes (lifted) | 380 | 987,870 | 1.17 s | 1.00 s | 1.19 | 0.74 / 3.16 | -0.11% (-0.48% .. -0.02%), lower on 89, higher on 28 | 1.6% higher |
 
-- (1) (2): label files identical to before on all 569 instances. The speedup grows with the instance size.
-- (3) against message passing with the same cycle of local search: energy on par on every dataset (knott-3d -0.02% (-0.05% .. +0.01%), image segmentation -0.02% (-0.05% .. +0.02%), modularity clustering -0.34% (-1.55% .. +1.00%), Cityscapes +0.00% (-0.05% .. +0.04%), meshes +0.03% (-0.05% .. +0.16%)), speedup 1.03 to 1.07. As on BSDS, the lower energy comes from the local search.
-- On Cityscapes the local search takes about 0.4 s per instance, so + (3) is slower than + (1) (2) alone there.
-- Slowest instances against message passing with local search: knott-3d 032 (0.12 s -> 0.40 s) and mesh 302 (2.1 s -> 3.9 s).
+As on BSDS, the lower energy comes from the local search and the tighter lower bound from the additional iterations.
