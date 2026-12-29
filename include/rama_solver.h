@@ -10,12 +10,14 @@
 #include "multicut_solver_options.h"
 #include "rama_utils.h"
 #include "time_measure_util.h"
+#include "host_dispatch.h"
 
 #include <vector>
 #include <cmath>
 #include <numeric>
 #include <algorithm>
 #include <tuple>
+#include <type_traits>
 #include <chrono>
 #include <iostream>
 #include <stdexcept>
@@ -28,6 +30,11 @@
 #include <thrust/transform.h>
 #include <thrust/fill.h>
 #include <thrust/sort.h>
+#include <thrust/extrema.h>
+#include <thrust/iterator/counting_iterator.h>
+#include <thrust/iterator/transform_iterator.h>
+#include <thrust/iterator/zip_iterator.h>
+#include <thrust/tuple.h>
 #include <thrust/scatter.h>
 #include <thrust/transform_reduce.h>
 
@@ -150,11 +157,51 @@ void validate_clustering_connectivity(
             " clusters are disconnected in the base graph");
 }
 
+// Edge limit below which a step of the GPU solver runs on the host (host_dispatch.h); 0 = never. On the host backend
+// the steps run there anyway.
+template<template<typename> class VectorType>
+long long host_edge_limit(const long long limit)
+{
+    return std::is_same<VectorType<int>, thrust::device_vector<int>>::value ? limit : 0;
+}
+
+// Copy of a graph for the host interface.
+// A graph from host arrays (symmetric and sorted); without edges an empty graph.
+template<template<typename> class VectorType>
+Graph<VectorType> from_host_arrays(const host_graph_arrays& a)
+{
+    if (a.tails.empty())
+        return Graph<VectorType>();
+    return Graph<VectorType>(a.num_nodes, VectorType<int>(a.tails.begin(), a.tails.end()),
+                             VectorType<int>(a.heads.begin(), a.heads.end()),
+                             VectorType<float>(a.costs.begin(), a.costs.end()), true, true);
+}
+
+template<template<typename> class VectorType>
+host_graph_arrays to_host_arrays(const Graph<VectorType>& G)
+{
+    host_graph_arrays a;
+    a.num_nodes = G.num_nodes();
+    a.tails.resize(G.get_tails().size());
+    a.heads.resize(G.get_heads().size());
+    a.costs.resize(G.get_costs().size());
+    thrust::copy(G.get_tails().begin(), G.get_tails().end(), a.tails.begin());
+    thrust::copy(G.get_heads().begin(), G.get_heads().end(), a.heads.begin());
+    thrust::copy(G.get_costs().begin(), G.get_costs().end(), a.costs.begin());
+    return a;
+}
+
 // Greedy contraction loop. Repeatedly contracts base edges (matching or
 // MST) until nothing is left to contract. If
 // with_dual, the costs are reparametrized by a few dual iterations (on cycle
 // inequalities) before every contraction (iteration > 0; the caller does the
 // initial dual solve).
+// dual_first and matching_state describe a loop that is continued here: the dual also runs in the first iteration,
+// matching is on (1) / off (0) / chosen as at the start of a loop (-1).
+// host_tail_edges: once base and lifted graph together have fewer directed edges, the remaining levels (with their
+// duals) run on the host, where a small level costs far less than the launch, allocation and synchronisation latency
+// of its GPU steps. -1 = opts.host_tail_edges in the GPU solver and never on the host backend; a value >= 0 is taken
+// as given on both backends (0 = never: the loop on the host itself; > 0: tests of the hand-over on the CPU).
 // Returns the node mapping from base_G's nodes to the final clusters.
 template<template<typename> class VectorType>
 VectorType<int> contraction_loop(Graph<VectorType>& base_G, Graph<VectorType>& lifted_G,
@@ -162,7 +209,9 @@ VectorType<int> contraction_loop(Graph<VectorType>& base_G, Graph<VectorType>& l
                                  const bool with_dual, const bool is_lifted,
                                  std::vector<std::vector<int>>& timeline,
                                  const std::chrono::steady_clock::time_point begin,
-                                 std::vector<VectorType<int>>* levels = nullptr)
+                                 std::vector<VectorType<int>>* levels = nullptr,
+                                 const bool dual_first = false, const int matching_state = -1,
+                                 const long long host_tail_edges = -1)
 {
     VectorType<int> node_mapping(base_G.num_nodes());
     thrust::sequence(node_mapping.begin(), node_mapping.end());
@@ -174,13 +223,34 @@ VectorType<int> contraction_loop(Graph<VectorType>& base_G, Graph<VectorType>& l
     // (BSDS LMC, 20 instances: sum of energies -220.8k vs -281.9k for P).
     // is_lifted must come from the input: after the dual solve lifted_G also
     // holds triangulation chords, even for plain multicut.
-    bool try_matching = opts.matching_thresh_crossover_ratio <= 1.0 && !is_lifted;
+    bool try_matching = matching_state >= 0 ? matching_state == 1
+        : opts.matching_thresh_crossover_ratio <= 1.0 && !is_lifted;
+
+    const long long tail_below = host_tail_edges >= 0 ? host_tail_edges
+        : host_edge_limit<VectorType>(opts.host_tail_edges);
+    const long long host_below = host_edge_limit<VectorType>(opts.host_small_edges);
 
     for (size_t iter = 0; base_G.num_directed_edges() > 0; ++iter)
     {
-        if (iter > 0 && with_dual)
+        // The host loop records no levels and no timeline and does not know the start time of the solve.
+        if (tail_below > 0 && levels == nullptr && opts.max_time_sec < 0 && !opts.dump_timeline
+            && (long long)(base_G.num_directed_edges() + lifted_G.num_directed_edges()) < tail_below)
+        {
+            // the callers use the graphs after the loop only for output in verbose mode: only then they come back
+            host_graph_arrays rest_base, rest_lifted;
+            const std::vector<int> m = host_contraction_loop(to_host_arrays(base_G), to_host_arrays(lifted_G), opts,
+                is_lifted, with_dual, with_dual && (iter > 0 || dual_first), try_matching ? 1 : 0,
+                opts.verbose ? &rest_base : nullptr, opts.verbose ? &rest_lifted : nullptr);
+            const VectorType<int> tail_mapping(m.begin(), m.end());
+            map_node_labels<VectorType>(tail_mapping, node_mapping);
+            base_G = from_host_arrays<VectorType>(rest_base);
+            lifted_G = from_host_arrays<VectorType>(rest_lifted);
+            break;
+        }
+        if ((iter > 0 || dual_first) && with_dual)
         {
             Graph<VectorType> union_G = create_union_graph(base_G, lifted_G);
+            bool dual_unchanged = false;
             // The duals of the contracted graphs separate conflicted cycles only: the lifted cut inequalities
             // and the options of the bound (primal cycles, bands, separators) stay in the initial dual. The cut
             // search on every level takes most of the per-level time on the GPU and does not improve the
@@ -188,8 +258,15 @@ VectorType<int> contraction_loop(Graph<VectorType>& base_G, Graph<VectorType>& l
             pdhg_dual_solver<VectorType>(union_G, base_G, lifted_G, false,
                                          opts.max_cycle_length_primal, opts.num_dual_itr_primal, 1, 1e-4,
                                          opts.verbose, opts.max_raw_triangles, opts.pdhg_omega,
-                                         opts.pdhg_restart_period);
-            std::tie(base_G, lifted_G) = extract_costs_from_union(union_G, base_G);
+                                         opts.pdhg_restart_period, 0, pdhg_band_options(), &dual_unchanged);
+            // The extraction also absorbs the lifted edges that became parallel to base edges in the last
+            // contraction. Without lifted edges the union is the base graph: if the dual returned it unchanged
+            // (level without triangles), the extraction would return base_G as it is and a lifted graph without
+            // nodes.
+            if (dual_unchanged && lifted_G.num_directed_edges() == 0)
+                lifted_G = Graph<VectorType>();
+            else
+                std::tie(base_G, lifted_G) = extract_costs_from_union(union_G, base_G);
         }
 
         VectorType<int> cur_node_mapping;
@@ -218,8 +295,17 @@ VectorType<int> contraction_loop(Graph<VectorType>& base_G, Graph<VectorType>& l
         }
         else
         {
-            std::tie(cur_node_mapping, nr_edges_to_contract) =
-                find_contraction_mapping<VectorType>(base_G, lifted_G, opts.verbose);
+            // On small graphs the breadth-first search is a long sequence of tiny GPU steps.
+            if (host_below > 0 && (long long)(base_G.num_directed_edges() + lifted_G.num_directed_edges()) < host_below)
+            {
+                auto [m, n] = host_find_contraction_mapping(to_host_arrays(base_G), to_host_arrays(lifted_G),
+                                                            opts.bfs_bisect_after);
+                cur_node_mapping = VectorType<int>(m.begin(), m.end());
+                nr_edges_to_contract = n;
+            }
+            else
+                std::tie(cur_node_mapping, nr_edges_to_contract) =
+                    find_contraction_mapping<VectorType>(base_G, lifted_G, opts.verbose, opts.bfs_bisect_after);
 
             if (opts.verbose)
                 std::cout << "contraction " << iter << ": MST ("
@@ -290,8 +376,9 @@ VectorType<int> contraction_loop(Graph<VectorType>& base_G, Graph<VectorType>& l
             new_lifted_G.remove_self_loops();
         lifted_G = std::move(new_lifted_G);
 
-        // Absorb lifted edges that became parallel to base edges after contraction.
-        if (lifted_G.num_directed_edges() > 0 && base_G.num_directed_edges() > 0)
+        // Absorb lifted edges that became parallel to base edges after contraction. With the dual, the union and
+        // extraction at the start of the next level do the same additions.
+        if (!with_dual && lifted_G.num_directed_edges() > 0 && base_G.num_directed_edges() > 0)
         {
             Graph<VectorType> u = create_union_graph(base_G, lifted_G);
             std::tie(base_G, lifted_G) = extract_costs_from_union(u, base_G);
@@ -324,6 +411,89 @@ VectorType<int> contraction_loop(Graph<VectorType>& base_G, Graph<VectorType>& l
     return node_mapping;
 }
 
+// Forward edge (tail < head) between two different clusters.
+struct is_cut_forward_edge_func {
+    const int* tails;
+    const int* heads;
+    const int* labels;
+
+    SOLVER_HOST_DEVICE
+    bool operator()(const int e) const
+    {
+        return tails[e] < heads[e] && labels[tails[e]] != labels[heads[e]];
+    }
+};
+
+// Edge e between clusters: (smaller label, larger label, cost).
+struct map_edge_to_clusters_func {
+    const int* tails;
+    const int* heads;
+    const float* costs;
+    const int* labels;
+
+    SOLVER_HOST_DEVICE
+    thrust::tuple<int, int, float> operator()(const int e) const
+    {
+        const int a = labels[tails[e]];
+        const int b = labels[heads[e]];
+        return (a <= b) ? thrust::make_tuple(a, b, costs[e]) : thrust::make_tuple(b, a, costs[e]);
+    }
+};
+
+// G.contract(labels) followed by remove_self_loops(), without sorting the
+// edges inside clusters: they are dropped before the sort instead of after
+// it. For a clustering with few clusters these are nearly all edges. The
+// remaining edges keep their order (stable sort), so the summands of every
+// contracted edge are the same and in the same order; on the GPU the sums can
+// still differ in the last bits, since reduce_by_key groups the additions by
+// the position in the array.
+template<template<typename> class VectorType>
+Graph<VectorType> contract_cut_edges(const Graph<VectorType>& G, const VectorType<int>& labels)
+{
+    const int m = (int)G.num_directed_edges();
+    const int* l = thrust::raw_pointer_cast(labels.data());
+    const is_cut_forward_edge_func is_cut{G.get_tails_ptr(), G.get_heads_ptr(), l};
+    const size_t num_cut = thrust::count_if(thrust::make_counting_iterator(0),
+                                            thrust::make_counting_iterator(m), is_cut);
+    if (num_cut == 0)
+    {
+        // A graph without edges but with the right number of nodes is only
+        // built by Graph::contract.
+        Graph<VectorType> c = G.contract(labels);
+        c.remove_self_loops();
+        return c;
+    }
+
+    VectorType<int> cut_tails(num_cut), cut_heads(num_cut);
+    VectorType<float> cut_costs(num_cut);
+    const map_edge_to_clusters_func map_edge{G.get_tails_ptr(), G.get_heads_ptr(), G.get_costs_ptr(), l};
+    thrust::copy_if(
+        thrust::make_transform_iterator(thrust::make_counting_iterator(0), map_edge),
+        thrust::make_transform_iterator(thrust::make_counting_iterator(m), map_edge),
+        thrust::make_counting_iterator(0),
+        thrust::make_zip_iterator(thrust::make_tuple(cut_tails.begin(), cut_heads.begin(), cut_costs.begin())),
+        is_cut);
+
+    auto key_begin = thrust::make_zip_iterator(thrust::make_tuple(cut_tails.begin(), cut_heads.begin()));
+    auto key_end = thrust::make_zip_iterator(thrust::make_tuple(cut_tails.end(), cut_heads.end()));
+    thrust::stable_sort_by_key(key_begin, key_end, cut_costs.begin());
+
+    VectorType<int> out_tails(num_cut), out_heads(num_cut);
+    VectorType<float> out_costs(num_cut);
+    auto new_end = thrust::reduce_by_key(key_begin, key_end, cut_costs.begin(),
+        thrust::make_zip_iterator(thrust::make_tuple(out_tails.begin(), out_heads.begin())),
+        out_costs.begin());
+    const size_t new_size = new_end.second - out_costs.begin();
+    out_tails.resize(new_size);
+    out_heads.resize(new_size);
+    out_costs.resize(new_size);
+
+    const int new_num_nodes = *thrust::max_element(labels.begin(), labels.end()) + 1;
+    // is_symmetric=false adds the reverse edges and sorts.
+    return Graph<VectorType>(new_num_nodes, std::move(out_tails), std::move(out_heads),
+                             std::move(out_costs), false, false);
+}
+
 // Contract base_G / lifted_G (original costs) by a clustering, absorbing
 // lifted edges that become parallel to base edges.
 template<template<typename> class VectorType>
@@ -331,14 +501,11 @@ std::tuple<Graph<VectorType>, Graph<VectorType>> contract_by_clustering(
     const Graph<VectorType>& base_G, const Graph<VectorType>& lifted_G,
     const VectorType<int>& labels)
 {
-    Graph<VectorType> cb = base_G.contract(labels);
-    cb.remove_self_loops();
+    MEASURE_CUMULATIVE_FUNCTION_EXECUTION_TIME;
+    Graph<VectorType> cb = contract_cut_edges<VectorType>(base_G, labels);
     Graph<VectorType> cl;
     if (lifted_G.num_directed_edges() > 0)
-    {
-        cl = lifted_G.contract(labels);
-        cl.remove_self_loops();
-    }
+        cl = contract_cut_edges<VectorType>(lifted_G, labels);
     if (cl.num_directed_edges() > 0 && cb.num_directed_edges() > 0)
     {
         Graph<VectorType> u = create_union_graph(cb, cl);
@@ -664,8 +831,19 @@ rama_solver(Graph<VectorType>& base_G, Graph<VectorType>& lifted_G,
         multicut_solver_options merge_opts = opts;
         merge_opts.dump_timeline = false;
         std::vector<std::vector<int>> no_timeline;
-        VectorType<int> merge_mapping = rama_solver_detail::contraction_loop<VectorType>(
-            cb, cl, merge_opts, false, is_lifted, no_timeline, begin);
+        VectorType<int> merge_mapping;
+        // The merge loop on a small graph is a sequence of tiny steps; on the GPU it runs on the host.
+        const long long host_below = rama_solver_detail::host_edge_limit<VectorType>(opts.host_small_edges);
+        if (host_below > 0 && cb.num_directed_edges() > 0
+            && (long long)(cb.num_directed_edges() + cl.num_directed_edges()) < host_below)
+        {
+            const std::vector<int> m = host_contraction_loop(rama_solver_detail::to_host_arrays(cb),
+                rama_solver_detail::to_host_arrays(cl), merge_opts, is_lifted);
+            merge_mapping = VectorType<int>(m.begin(), m.end());
+        }
+        else
+            merge_mapping = rama_solver_detail::contraction_loop<VectorType>(
+                cb, cl, merge_opts, false, is_lifted, no_timeline, begin);
         const int num_merges = merge_mapping.empty() ? 0 : (int)merge_mapping.size() -
             (thrust::reduce(merge_mapping.begin(), merge_mapping.end(), 0, thrust::maximum<int>()) + 1);
         rama_solver_detail::map_node_labels<VectorType>(merge_mapping, labels);
@@ -696,8 +874,11 @@ rama_solver(Graph<VectorType>& base_G, Graph<VectorType>& lifted_G,
                   input_base_G, input_lifted_G, node_mapping, levels, opts, rounds)
             : lifted_local_search<VectorType>(
                   input_base_G, input_lifted_G, node_mapping, opts.local_search_rounds,
-                  opts.verbose, &rounds);
-        const int num_merges = merge_clusters(ls_labels);
+                  opts.verbose, &rounds, true); // node_mapping: contractions along base edges
+        // Without an accepted round the clustering is the one on which the
+        // previous merge_clusters stopped.
+        const bool same_clustering = rounds == 0 && !(opts.local_search_multilevel && cycle == 0);
+        const int num_merges = same_clustering ? 0 : merge_clusters(ls_labels);
         node_mapping = std::move(ls_labels);
         if (opts.verbose)
             std::cout << "local search cycle " << cycle << ": " << rounds

@@ -19,7 +19,8 @@ add_library(rama_cpu STATIC
     connected_components_cpu.cpp
     conflicted_cycles_cpu.cpp
     pdhg_dual_solver_cpu.cpp
-    rama_solver_cpu.cpp)
+    rama_solver_cpu.cpp
+    host_dispatch_cpu.cpp)
 target_link_libraries(rama_cpu PUBLIC RAMA)
 
 if(WITH_CUDA)
@@ -42,7 +43,8 @@ if(WITH_CUDA)
         pdhg_dual_solver_gpu.cu
         rama_solver_gpu.cu)
     target_compile_definitions(rama_gpu PRIVATE ${GPU_COMPILE_DEFINITIONS})
-    target_link_libraries(rama_gpu PUBLIC RAMA CCCL::CCCL)
+    # rama_cpu: the GPU solver runs steps on small graphs on the host (host_dispatch.h).
+    target_link_libraries(rama_gpu PUBLIC RAMA CCCL::CCCL rama_cpu)
 endif()
 
 if(WITH_CUDA)

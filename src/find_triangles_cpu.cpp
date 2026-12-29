@@ -4,9 +4,8 @@
 #include "find_triangles.h"
 
 template
-std::tuple<thrust::host_vector<int>, thrust::host_vector<int>, thrust::host_vector<int>, thrust::host_vector<float>>
+std::tuple<thrust::host_vector<int>, thrust::host_vector<int>, thrust::host_vector<int>>
 find_triangles<thrust::host_vector>(
     const thrust::host_vector<int>&, const thrust::host_vector<int>&,
     const thrust::host_vector<int>&, const thrust::host_vector<int>&,
-    const thrust::host_vector<float>&, const thrust::host_vector<float>&,
     long long);

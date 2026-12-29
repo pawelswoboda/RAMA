@@ -43,6 +43,16 @@ struct multicut_solver_options {
     // 0 = off, else the largest clique: 3 = hubs with two rim nodes, 4 = and with three (the K4 inequalities and
     // their lifted form), 5 = and two hubs with three rim nodes (K5)
     int pdhg_two_partitions = 0;
+    // Conflict removal of the MST contraction (find_contraction_mapping): after this many breadth-first iterations
+    // the remaining conflicts are cut at once by rank bisection instead of hop by hop (<= 0 = breadth-first search
+    // until no conflict is left).
+    int bfs_bisect_after = 20;
+    // GPU solver only: steps on small graphs run on the host (one CPU core), where they cost less than the launch
+    // and synchronisation latency of their GPU kernels. Limits in directed edges of base + lifted graph, 0 = off.
+    // host_small_edges: contraction mapping and merge loop of smaller graphs; host_tail_edges: once the graphs of
+    // the contraction are smaller, the remaining levels including their duals.
+    long long host_small_edges = 20000;
+    long long host_tail_edges = 5000;
     bool only_compute_lb = false;
     int max_time_sec = -1;
     // dump_timeline and sanitize_graph are for the Python interface only (the CLI does not output the timeline and
@@ -148,6 +158,21 @@ struct multicut_solver_options {
             ->group("Primal solver");
         app.add_option("--matching-thresh-crossover", matching_thresh_crossover_ratio,
             "Contract/node ratio at which to switch from matching to MST contraction (>1 = always MST)")
+            ->check(CLI::NonNegativeNumber)
+            ->group("Primal solver");
+
+        app.add_option("--bfs-bisect-after", bfs_bisect_after,
+            "MST contraction: breadth-first iterations of the conflict removal before the remaining conflicts are "
+            "cut by rank bisection (<= 0 = breadth-first search until done)")
+            ->group("Primal solver");
+        app.add_option("--host-small-edges", host_small_edges,
+            "GPU solver: contraction mapping and merge loop of graphs with fewer directed edges run on the host "
+            "(0 = off)")
+            ->check(CLI::NonNegativeNumber)
+            ->group("Primal solver");
+        app.add_option("--host-tail-edges", host_tail_edges,
+            "GPU solver: once base and lifted graph have fewer directed edges, the remaining contraction levels "
+            "including their duals run on the host (0 = off)")
             ->check(CLI::NonNegativeNumber)
             ->group("Primal solver");
 
@@ -293,6 +318,9 @@ struct multicut_solver_options {
             ", num_outer_itr_dual: " + std::to_string(num_outer_itr_dual) +
             ", mean_multiplier_mm: " + std::to_string(mean_multiplier_mm) +
             ", matching_thresh_crossover_ratio: " + std::to_string(matching_thresh_crossover_ratio) +
+            ", bfs_bisect_after: " + std::to_string(bfs_bisect_after) +
+            ", host_small_edges: " + std::to_string(host_small_edges) +
+            ", host_tail_edges: " + std::to_string(host_tail_edges) +
             ", max_raw_triangles: " + std::to_string(max_raw_triangles) +
             ", pdhg_omega: " + std::to_string(pdhg_omega) +
             ", pdhg_restart_period: " + std::to_string(pdhg_restart_period) +

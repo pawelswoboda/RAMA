@@ -12,6 +12,8 @@
 #include "lifted_two_partitions.h"
 #include "time_measure_util.h"
 #include <thrust/binary_search.h>
+#include <thrust/logical.h>
+#include <thrust/execution_policy.h>
 #include <thrust/copy.h>
 #include <thrust/count.h>
 #include <thrust/fill.h>
@@ -37,12 +39,16 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstdint>
 #include <iostream>
 #include <limits>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
 #ifdef __CUDACC__
+#include <cub/device/device_reduce.cuh>
+#include <thrust/zip_function.h>
 #define PDHG_HOST_DEVICE __host__ __device__
 #else
 #define PDHG_HOST_DEVICE
@@ -68,6 +74,71 @@
 
 namespace pdhg_detail {
 
+// Execution policy without the stream synchronisation Thrust performs after every algorithm by default: the PDHG
+// iterations launch many short kernels and never need their results on the host (kernels stay ordered on the
+// stream; host reads of device data still synchronise).
+template<template<typename> class VectorType> struct exec_nosync { static auto get() { return thrust::host; } };
+#ifdef __CUDACC__
+template<> struct exec_nosync<thrust::device_vector> { static auto get() { return thrust::cuda::par_nosync; } };
+#endif
+
+// min(0, v) in double: the edge term of the bound (a named type, so that pdhg_lp::bound_of and the reduction into
+// device memory below instantiate the same reduction).
+struct neg_part_double {
+    PDHG_HOST_DEVICE double operator()(const float v) const { return v < 0.0f ? (double)v : 0.0; }
+};
+
+// The two sums of the bound (pdhg_lp::bound_of) written to out[0] (edge term) and out[1] (b.y), elements of a
+// vector of the solver's memory space, without reading them on the host.
+// Host vectors: the Thrust algorithms of bound_of.
+template<template<typename> class VectorType> struct bound_sums {
+    static void compute(VectorType<float>& g, VectorType<float>& b, const VectorType<float>& y,
+                        VectorType<double>& out, VectorType<unsigned char>&)
+    {
+        out[0] = thrust::transform_reduce(g.begin(), g.end(), neg_part_double(), 0.0, thrust::plus<double>());
+        out[1] = thrust::inner_product(b.begin(), b.end(), y.begin(), 0.0);
+    }
+};
+#ifdef __CUDACC__
+// Device vectors: Thrust's transform_reduce and inner_product call cub::DeviceReduce::TransformReduce / Reduce with
+// a 32 bit count, write the result to temporary device memory, synchronise and copy it to the host
+// (thrust/system/cuda/detail/{transform_reduce,inner_product,reduce}.h). The same calls with the same argument
+// types are made here (inner_product: the zip / transform iterator Thrust builds), so the kernels and their
+// summation order are those of bound_of and the doubles are bit-identical; only the allocation, the
+// synchronisation and the copy are left out. tmp is grown to the temporary storage CUB asks for (it depends on the
+// number of elements only: once per row set).
+template<> struct bound_sums<thrust::device_vector> {
+    static void compute(thrust::device_vector<float>& g, thrust::device_vector<float>& b,
+                        const thrust::device_vector<float>& y, thrust::device_vector<double>& out,
+                        thrust::device_vector<unsigned char>& tmp)
+    {
+        double* out_ptr = thrust::raw_pointer_cast(out.data());
+        const std::int32_t m = (std::int32_t)g.size(), r = (std::int32_t)b.size();
+        const auto rows = thrust::make_transform_iterator(thrust::make_zip_iterator(b.begin(), y.begin()),
+                                                          thrust::make_zip_function(::cuda::std::multiplies<double>()));
+        size_t edge_bytes = 0, row_bytes = 0;
+        cudaError_t status = cub::DeviceReduce::TransformReduce(nullptr, edge_bytes, g.begin(),
+            static_cast<double*>(nullptr), m, thrust::plus<double>(), neg_part_double(), 0.0, cudaStream_t(0));
+        if (status == cudaSuccess)
+            status = cub::DeviceReduce::Reduce(nullptr, row_bytes, rows, static_cast<double*>(nullptr), r,
+                ::cuda::std::plus<double>(), 0.0, cudaStream_t(0));
+        if (status != cudaSuccess)
+            throw std::runtime_error("pdhg bound on the device: temporary storage query failed");
+        if (tmp.size() < std::max(edge_bytes, row_bytes))
+            tmp.resize(std::max(edge_bytes, row_bytes));
+        void* tmp_ptr = static_cast<void*>(thrust::raw_pointer_cast(tmp.data()));
+        // (the second reduction reuses the temporary storage: kernels on one stream run in order)
+        status = cub::DeviceReduce::TransformReduce(tmp_ptr, edge_bytes, g.begin(), out_ptr, m,
+            thrust::plus<double>(), neg_part_double(), 0.0, cudaStream_t(0));
+        if (status == cudaSuccess)
+            status = cub::DeviceReduce::Reduce(tmp_ptr, row_bytes, rows, out_ptr + 1, r,
+                ::cuda::std::plus<double>(), 0.0, cudaStream_t(0));
+        if (status != cudaSuccess)
+            throw std::runtime_error("pdhg bound on the device: reduction failed");
+    }
+};
+#endif
+
 PDHG_HOST_DEVICE inline long long edge_key(const int a, const int b) {
     return a < b ? ((long long)a << 32) | (long long)(unsigned int)b
                  : ((long long)b << 32) | (long long)(unsigned int)a;
@@ -75,6 +146,22 @@ PDHG_HOST_DEVICE inline long long edge_key(const int a, const int b) {
 
 PDHG_HOST_DEVICE inline int key_first(const long long k) { return (int)(k >> 32); }
 PDHG_HOST_DEVICE inline int key_second(const long long k) { return (int)(k & 0xffffffffLL); }
+
+struct is_zero_func {
+    PDHG_HOST_DEVICE bool operator()(const int h) const { return h == 0; }
+};
+
+// (key, c, x, g) -> (key, contraction cost), see pdhg_lp::contraction_cost_graph
+struct contraction_cost_func {
+    float small;
+    PDHG_HOST_DEVICE thrust::tuple<long long,float> operator()(const thrust::tuple<long long,float,float,float>& t) const {
+        const float cc = thrust::get<1>(t), xx = thrust::get<2>(t), gg = thrust::get<3>(t);
+        float r = gg;
+        if (fabsf(gg) <= small)
+            r = cc > 0.0f ? cc * (1.0f - 2.0f * xx) : (cc < 0.0f && xx < 0.5f ? gg : cc);
+        return thrust::make_tuple(thrust::get<0>(t), r);
+    }
+};
 
 // splitmix64 finalizer
 PDHG_HOST_DEVICE inline unsigned long long mix64(unsigned long long z) {
@@ -248,7 +335,16 @@ struct pdhg_lp {
     void rebuild();
     void compute_reduced_costs(const VectorType<float>& yv);
     double bound_of(const VectorType<float>& yv);
-    bool iterate(const int k, double* best_lb = nullptr);
+    bool iterate(const int k, double* best_lb = nullptr, const bool device_check = false);
+    // The bound check of iterate() in the solver's memory space, so that a series of iterations never waits for
+    // the device. bound_state: edge term, b.y and the best bound; bound_flag: [last check improved, number of
+    // improvements since begin_device_bound]; bound_tmp: temporary storage of the reductions (a few KB).
+    VectorType<double> bound_state;
+    VectorType<int> bound_flag;
+    VectorType<unsigned char> bound_tmp;
+    void begin_device_bound(const double best_lb);
+    void check_bound_on_device();
+    int end_device_bound(double& best_lb);
     void restart();
     Graph<VectorType> reduced_cost_graph() const;   // without hidden variables
     Graph<VectorType> value_graph(const VectorType<float>& vals) const;   // visible variables with costs vals
@@ -274,7 +370,8 @@ void pdhg_lp<VectorType>::init(const Graph<VectorType>& G, const float omega_sca
         [] PDHG_HOST_DEVICE (const thrust::tuple<int,int,float>& e) { return thrust::get<0>(e) < thrust::get<1>(e); });
     thrust::transform(ti.begin(), ti.end(), hi.begin(), ekey.begin(),
         [] PDHG_HOST_DEVICE (const int a, const int b2) { return pdhg_detail::edge_key(a, b2); });
-    thrust::sort_by_key(ekey.begin(), ekey.end(), c.begin());
+    // G is sorted by (tail, head), so the keys of its forward edges are already sorted.
+    assert(thrust::is_sorted(ekey.begin(), ekey.end()));
     x = VectorType<float>(n_dir);
     thrust::transform(c.begin(), c.end(), x.begin(), [] PDHG_HOST_DEVICE (const float v) { return v < 0.0f ? 1.0f : 0.0f; });
     x0 = x;
@@ -1272,21 +1369,109 @@ void pdhg_lp<VectorType>::compute_reduced_costs(const VectorType<float>& yv)
 template<template<typename> class VectorType>
 double pdhg_lp<VectorType>::bound_of(const VectorType<float>& yv)
 {
-    const double edge_part = thrust::transform_reduce(g.begin(), g.end(),
-        [] PDHG_HOST_DEVICE (const float v) -> double { return v < 0.0f ? (double)v : 0.0; }, 0.0, thrust::plus<double>());
+    const double edge_part = thrust::transform_reduce(g.begin(), g.end(), pdhg_detail::neg_part_double(), 0.0,
+        thrust::plus<double>());
     const double row_part = thrust::inner_product(b.begin(), b.end(), yv.begin(), 0.0);
     return edge_part - row_part;
 }
 
+// Start of a series of bound checks on the device: best_lb is the bound to beat.
+template<template<typename> class VectorType>
+void pdhg_lp<VectorType>::begin_device_bound(const double best_lb)
+{
+    if (bound_state.size() != 3)
+    {
+        bound_state = VectorType<double>(3);
+        bound_flag = VectorType<int>(2);
+    }
+    bound_state[2] = best_lb;
+    thrust::fill(bound_flag.begin(), bound_flag.end(), 0);
+}
+
+// The bound check of iterate() (bound of y with g = c + A^T y already in g; on improvement the best bound is
+// replaced and y is copied to y_best) without a host read: the two sums are reduced into bound_state, a one-element
+// kernel compares and counts, and the copy kernel reads its flag. Nothing here waits for the device.
+template<template<typename> class VectorType>
+void pdhg_lp<VectorType>::check_bound_on_device()
+{
+    const VectorType<float>& y_const = y;   // (bound_of takes y by const reference: same iterator types)
+    pdhg_detail::bound_sums<VectorType>::compute(g, b, y_const, bound_state, bound_tmp);
+    double* s_ptr = thrust::raw_pointer_cast(bound_state.data());
+    int* f_ptr = thrust::raw_pointer_cast(bound_flag.data());
+    thrust::for_each(pdhg_detail::exec_nosync<VectorType>::get(),
+        thrust::make_counting_iterator(0), thrust::make_counting_iterator(1),
+        [s_ptr, f_ptr] PDHG_HOST_DEVICE (const int) {
+            const double lb = s_ptr[0] - s_ptr[1];
+            const bool improved = lb > s_ptr[2];
+            if (improved)
+            {
+                s_ptr[2] = lb;
+                ++f_ptr[1];
+            }
+            f_ptr[0] = improved ? 1 : 0;
+        });
+    const float* y_ptr = thrust::raw_pointer_cast(y.data());
+    float* yb_ptr = thrust::raw_pointer_cast(y_best.data());
+    thrust::for_each(pdhg_detail::exec_nosync<VectorType>::get(),
+        thrust::make_counting_iterator(0), thrust::make_counting_iterator(num_rows()),
+        [f_ptr, y_ptr, yb_ptr] PDHG_HOST_DEVICE (const int q) { if (f_ptr[0]) yb_ptr[q] = y_ptr[q]; });
+}
+
+// End of the series: the best bound is read back (the only host read) and the number of improvements returned.
+template<template<typename> class VectorType>
+int pdhg_lp<VectorType>::end_device_bound(double& best_lb)
+{
+    best_lb = bound_state[2];
+    return bound_flag[1];
+}
+
 // One Halpern step z <- w (2 T(z) - z) + (1 - w) z0 of the reflected PDHG operator T, k steps after
 // the last restart. With best_lb, the bound of the y it starts from is computed, and if it is above *best_lb,
-// it replaces *best_lb and y is copied to y_best (returns true).
+// it replaces *best_lb and y is copied to y_best (returns true). With device_check (instead of best_lb) the same
+// check runs on the device (check_bound_on_device) and the result is not known here.
+// Two kernels: one over the edges for the reduced costs g = c + A^T y, the reflected primal step
+// x_R = 2 proj(x - tau g) - x and the Halpern update of x (nothing else reads x in between), and, after the bound
+// check on g and the unchanged y, one over the rows for the dual step y_T = max(0, y + sigma (A x_R - b)) and the
+// Halpern update of y. Neither waits for the device.
 template<template<typename> class VectorType>
-bool pdhg_lp<VectorType>::iterate(const int k, double* best_lb)
+bool pdhg_lp<VectorType>::iterate(const int k, double* best_lb, const bool device_check)
 {
-    compute_reduced_costs(y);
+    const int m = num_edges();
+    const float w = (float)(k + 1) / (float)(k + 2);
+    {   // edges: g, x_R and the Halpern update of x
+        const float* c_ptr = thrust::raw_pointer_cast(c.data());
+        const float* yv_ptr = thrust::raw_pointer_cast(y.data());
+        const int* co_ptr = thrust::raw_pointer_cast(col_offsets.data());
+        const int* cr_ptr = thrust::raw_pointer_cast(col_row.data());
+        float* g_ptr = thrust::raw_pointer_cast(g.data());
+        float* x_ptr = thrust::raw_pointer_cast(x.data());
+        const float* x0_ptr = thrust::raw_pointer_cast(x0.data());
+        const float* t_ptr = thrust::raw_pointer_cast(tau.data());
+        float* xr_ptr = thrust::raw_pointer_cast(xr.data());
+        thrust::for_each(pdhg_detail::exec_nosync<VectorType>::get(),
+            thrust::make_counting_iterator(0), thrust::make_counting_iterator(m),
+            [=] PDHG_HOST_DEVICE (const int e) {
+                float s = c_ptr[e];
+                for (int q = co_ptr[e]; q < co_ptr[e + 1]; ++q)
+                    s += pdhg_detail::ssign(cr_ptr[q]) * yv_ptr[pdhg_detail::sidx(cr_ptr[q])];
+                g_ptr[e] = s;
+                const float xe = x_ptr[e];
+                const float xre = 2.0f * fminf(1.0f, fmaxf(0.0f, xe - t_ptr[e] * s)) - xe;
+                xr_ptr[e] = xre;
+#ifdef __CUDA_ARCH__
+                // w x_R + (1 - w) x0 with the contraction fixed to fma(x_R, w, x0 (1 - w)), so that the result
+                // does not depend on which of the two products the compiler fuses
+                const float halpern = __fmaf_rn(xre, w, __fmul_rn(x0_ptr[e], 1.0f - w));
+#else
+                const float halpern = w * xre + (1.0f - w) * x0_ptr[e];
+#endif
+                x_ptr[e] = fminf(1.0f, fmaxf(0.0f, halpern));
+            });
+    }
     bool improved = false;
-    if (best_lb)
+    if (device_check)
+        check_bound_on_device();
+    else if (best_lb)
     {
         const double lb = bound_of(y);
         improved = lb > *best_lb;
@@ -1296,19 +1481,7 @@ bool pdhg_lp<VectorType>::iterate(const int k, double* best_lb)
             thrust::copy(y.begin(), y.end(), y_best.begin());
         }
     }
-    const int m = num_edges(), r = num_rows();
-    const float w = (float)(k + 1) / (float)(k + 2);
-    {   // primal step x_T = proj(x - tau g), reflected: x_R = 2 x_T - x
-        const float* x_ptr = thrust::raw_pointer_cast(x.data());
-        const float* g_ptr = thrust::raw_pointer_cast(g.data());
-        const float* t_ptr = thrust::raw_pointer_cast(tau.data());
-        float* xr_ptr = thrust::raw_pointer_cast(xr.data());
-        thrust::for_each(thrust::make_counting_iterator(0), thrust::make_counting_iterator(m),
-            [x_ptr, g_ptr, t_ptr, xr_ptr] PDHG_HOST_DEVICE (const int e) {
-                xr_ptr[e] = 2.0f * fminf(1.0f, fmaxf(0.0f, x_ptr[e] - t_ptr[e] * g_ptr[e])) - x_ptr[e];
-            });
-    }
-    {   // dual step y_T = max(0, y + sigma (A x_R - b)), then the Halpern update of y
+    {   // rows: dual step and the Halpern update of y
         float* y_ptr = thrust::raw_pointer_cast(y.data());
         const float* y0_ptr = thrust::raw_pointer_cast(y0.data());
         const float* xr_ptr = thrust::raw_pointer_cast(xr.data());
@@ -1316,7 +1489,7 @@ bool pdhg_lp<VectorType>::iterate(const int k, double* best_lb)
         const float* b_ptr = thrust::raw_pointer_cast(b.data());
         const int* ro_ptr = thrust::raw_pointer_cast(row_offsets.data());
         const int* ee_ptr = thrust::raw_pointer_cast(ent_edge.data());
-        thrust::for_each(awake.begin(), awake.end(),
+        thrust::for_each(pdhg_detail::exec_nosync<VectorType>::get(), awake.begin(), awake.end(),
             [=] PDHG_HOST_DEVICE (const int q) {
                 float s = -b_ptr[q];
                 for (int p = ro_ptr[q]; p < ro_ptr[q + 1]; ++p)
@@ -1326,15 +1499,6 @@ bool pdhg_lp<VectorType>::iterate(const int k, double* best_lb)
                 }
                 const float yt = fmaxf(0.0f, y_ptr[q] + s_ptr[q] * s);
                 y_ptr[q] = fmaxf(0.0f, w * (2.0f * yt - y_ptr[q]) + (1.0f - w) * y0_ptr[q]);
-            });
-    }
-    {   // Halpern update of x
-        float* x_ptr = thrust::raw_pointer_cast(x.data());
-        const float* x0_ptr = thrust::raw_pointer_cast(x0.data());
-        const float* xr_ptr = thrust::raw_pointer_cast(xr.data());
-        thrust::for_each(thrust::make_counting_iterator(0), thrust::make_counting_iterator(m),
-            [x_ptr, x0_ptr, xr_ptr, w] PDHG_HOST_DEVICE (const int e) {
-                x_ptr[e] = fminf(1.0f, fmaxf(0.0f, w * xr_ptr[e] + (1.0f - w) * x0_ptr[e]));
             });
     }
     return improved;
@@ -1372,18 +1536,17 @@ template<template<typename> class VectorType>
 Graph<VectorType> pdhg_lp<VectorType>::value_graph(const VectorType<float>& g) const
 {
     const int m = num_edges();
-    VectorType<int> tails(m), heads(m);
-    VectorType<float> costs(m);
+    // ekey is sorted with i < j and has the layout of the graph keys: only the reverse edges need sorting.
+    // If variables are hidden, the graph carries one self-loop at node 0 with cost 0 in their place (first key, the
+    // smallest).
+    const int k = thrust::count(hidden.begin(), hidden.end(), 0);
+    const int loop = k < m ? 1 : 0;
+    VectorType<long long> keys(k + loop, 0);
+    VectorType<float> costs(k + loop, 0.0f);
     auto in = thrust::make_zip_iterator(thrust::make_tuple(ekey.begin(), g.begin()));
-    auto out = thrust::make_zip_iterator(thrust::make_tuple(tails.begin(), heads.begin(), costs.begin()));
-    auto end = thrust::transform_if(in, in + m, hidden.begin(), out,
-        [] PDHG_HOST_DEVICE (const thrust::tuple<long long,float>& t) {
-            return thrust::make_tuple(pdhg_detail::key_first(thrust::get<0>(t)), pdhg_detail::key_second(thrust::get<0>(t)), thrust::get<1>(t));
-        },
-        [] PDHG_HOST_DEVICE (const int h) { return h == 0; });
-    const int k = std::distance(out, end);
-    tails.resize(k); heads.resize(k); costs.resize(k);
-    return Graph<VectorType>(num_nodes, std::move(tails), std::move(heads), std::move(costs));
+    auto out = thrust::make_zip_iterator(thrust::make_tuple(keys.begin() + loop, costs.begin() + loop));
+    thrust::copy_if(in, in + m, hidden.begin(), out, pdhg_detail::is_zero_func());
+    return Graph<VectorType>::from_sorted_forward_keys(num_nodes, std::move(keys), std::move(costs));
 }
 
 // Costs for the contraction: the reduced costs g = c + A^T y of the best dual point, except where they vanish
@@ -1398,26 +1561,22 @@ Graph<VectorType> pdhg_lp<VectorType>::contraction_cost_graph() const
     const double mean_abs = m > 0 ? thrust::transform_reduce(c.begin(), c.end(),
         [] PDHG_HOST_DEVICE (const float v) -> double { return fabs(v); }, 0.0, thrust::plus<double>()) / m : 0.0;
     const float small = 0.01f * (float)mean_abs;
-    VectorType<int> tails(m), heads(m);
-    VectorType<float> costs(m);
-    auto in = thrust::make_zip_iterator(thrust::make_tuple(ekey.begin(), c.begin(), x.begin(), g.begin()));
-    auto out = thrust::make_zip_iterator(thrust::make_tuple(tails.begin(), heads.begin(), costs.begin()));
-    auto end = thrust::transform_if(in, in + m, hidden.begin(), out,
-        [small] PDHG_HOST_DEVICE (const thrust::tuple<long long,float,float,float>& t) {
-            const float cc = thrust::get<1>(t), xx = thrust::get<2>(t), gg = thrust::get<3>(t);
-            float r = gg;
-            if (fabsf(gg) <= small)
-                r = cc > 0.0f ? cc * (1.0f - 2.0f * xx) : (cc < 0.0f && xx < 0.5f ? gg : cc);
-            return thrust::make_tuple(pdhg_detail::key_first(thrust::get<0>(t)), pdhg_detail::key_second(thrust::get<0>(t)), r);
-        },
-        [] PDHG_HOST_DEVICE (const int h) { return h == 0; });
-    const int k = std::distance(out, end);
-    tails.resize(k); heads.resize(k); costs.resize(k);
-    return Graph<VectorType>(num_nodes, std::move(tails), std::move(heads), std::move(costs));
+    // as in value_graph (including the self-loop at node 0 if there are hidden variables)
+    const int k = thrust::count(hidden.begin(), hidden.end(), 0);
+    const int loop = k < m ? 1 : 0;
+    VectorType<long long> keys(k + loop, 0);
+    VectorType<float> costs(k + loop, 0.0f);
+    auto in = thrust::make_transform_iterator(
+        thrust::make_zip_iterator(thrust::make_tuple(ekey.begin(), c.begin(), x.begin(), g.begin())),
+        pdhg_detail::contraction_cost_func{small});
+    auto out = thrust::make_zip_iterator(thrust::make_tuple(keys.begin() + loop, costs.begin() + loop));
+    thrust::copy_if(in, in + m, hidden.begin(), out, pdhg_detail::is_zero_func());
+    return Graph<VectorType>::from_sorted_forward_keys(num_nodes, std::move(keys), std::move(costs));
 }
 
 // Dual solver: G is the union graph on input and holds the contraction costs (contraction_cost_graph, on the union
-// graph plus triangulation chords) on output. Returns the best lower bound.
+// graph plus triangulation chords) on output. Returns the best lower bound. unchanged (optional) is set to whether
+// G was left untouched.
 template<template<typename> class VectorType>
 double pdhg_dual_solver(Graph<VectorType>& G,
                         const Graph<VectorType>& base_G,
@@ -1430,9 +1589,44 @@ double pdhg_dual_solver(Graph<VectorType>& G,
                         const float omega_scale = 0.03f,
                         const int restart_period = 250,
                         const int primal_cycle_len = 0,
-                        const pdhg_band_options& band = pdhg_band_options())
+                        const pdhg_band_options& band = pdhg_band_options(),
+                        bool* unchanged = nullptr)
 {
     MEASURE_CUMULATIVE_FUNCTION_EXECUTION_TIME;
+    // *unchanged: G is returned as it came in (see below), so the caller can skip what follows from it
+    if (unchanged)
+        *unchanged = false;
+    // A single separation round on conflicted cycles only (the duals of the contraction levels) separates on the
+    // input graph first: with y = 0 the reduced costs are the input costs, so these are the triangles of the first
+    // round. Without triangles the LP has no rows, the contraction costs equal the input costs
+    // (contraction_cost_graph with x = [c < 0], g = c) and G is returned unchanged, before the LP is set up.
+    const bool plain_round = num_iter > 0 && num_outer_itr == 1 && !use_cut_factors && primal_cycle_len == 0
+        && band.slack < 0 && band.separators == 0 && band.two_partitions == 0 && max_cycle_length >= 3;
+    VectorType<int> pre_v1, pre_v2, pre_v3;
+    if (plain_round)
+    {
+        std::tie(pre_v1, pre_v2, pre_v3) = conflicted_cycles<VectorType>(G, max_cycle_length, tol_ratio, verbose,
+            max_raw_triangles);
+        const int* t_ptr = G.get_tails_ptr();
+        const int* h_ptr = G.get_heads_ptr();
+        const int m_dir = (int)G.num_directed_edges();
+        // (lp.init drops self-loops, so a graph with self-loops does not come back unchanged from the LP path)
+        if (pre_v1.size() == 0 && !thrust::any_of(thrust::make_counting_iterator(0), thrust::make_counting_iterator(m_dir),
+                [t_ptr, h_ptr] PDHG_HOST_DEVICE (const int e) { return t_ptr[e] == h_ptr[e]; }))
+        {
+            if (unchanged)
+                *unchanged = true;
+            // the bound of y = 0 as bound_of computes it: the costs of the variables (edges with tail < head) in key
+            // order, which is the order of G, reduced in the same way
+            VectorType<float> var_costs(m_dir / 2);
+            const auto var_end = thrust::copy_if(G.get_costs().begin(), G.get_costs().end(),
+                thrust::make_counting_iterator(0), var_costs.begin(),
+                [t_ptr, h_ptr] PDHG_HOST_DEVICE (const int e) { return t_ptr[e] < h_ptr[e]; });
+            var_costs.resize(std::distance(var_costs.begin(), var_end));
+            return thrust::transform_reduce(var_costs.begin(), var_costs.end(), pdhg_detail::neg_part_double(), 0.0,
+                thrust::plus<double>()) - 0.0;
+        }
+    }
     pdhg_lp<VectorType> lp;
     lp.init(G, omega_scale);
     lp.verbose = verbose;
@@ -1478,14 +1672,20 @@ double pdhg_dual_solver(Graph<VectorType>& G,
         const bool new_dual = y_version != separated_version;
         separated_version = y_version;
         Graph<VectorType> red_G;
-        if (new_dual)
+        const bool presep = plain_round && outer == 0;   // triangles of this round already found above
+        if (new_dual && !presep)
         {
             if (lp.num_rows() > 0)
                 lp.compute_reduced_costs(lp.y_best);
             red_G = lp.reduced_cost_graph();
         }
         int new_rows = 0, new_triangles = 0;
-        if (new_dual && max_cycle_length >= 3)
+        if (presep)
+        {
+            new_triangles = lp.add_triangles(pre_v1, pre_v2, pre_v3);
+            new_rows += 3 * new_triangles;
+        }
+        else if (new_dual && max_cycle_length >= 3)
         {
             auto [v1, v2, v3] = conflicted_cycles<VectorType>(red_G, max_cycle_length, tol_ratio, verbose,
                 max_raw_triangles);
@@ -1497,7 +1697,8 @@ double pdhg_dual_solver(Graph<VectorType>& G,
             auto [red_base, red_lifted] = extract_costs_from_union(red_G, base_G);
             const float base_mag = red_base.num_directed_edges() > 0 ? -red_base.min() : 0.0f;
             const float lifted_mag = red_lifted.num_directed_edges() > 0 ? red_lifted.max() : 0.0f;
-            if (base_mag > 0 && lifted_mag > 0)
+            // the cascade over thresholds is skipped when no threshold can find a cut (same result)
+            if (base_mag > 0 && lifted_mag > 0 && lifted_cut_candidates_exist<VectorType>(red_base, red_lifted))
             {
                 const float tau_max = std::min(base_mag, lifted_mag);
                 for (float r = 0.5f; ; r *= 0.5f)
@@ -1572,6 +1773,10 @@ double pdhg_dual_solver(Graph<VectorType>& G,
         // No separation follows the last round of a bound computation: it runs twice as long (the earlier rounds must
         // not: a more converged dual has more zero reduced costs, and the separation finds fewer rows).
         const int round_iter = (num_outer_itr > 1 && outer == num_outer_itr - 1) ? 2 * num_iter : num_iter;
+        // The bound checks of the round run on the device (pdhg_lp::check_bound_on_device): the best bound and the
+        // number of improvements stay there and are read back once after the iterations (y_version is only compared
+        // by the next separation), so the iterations never wait for the device.
+        lp.begin_device_bound(best_lb);
         for (int it = 0; it < round_iter; ++it)
         {
             // From the second round on, the rows the iterations can do without sleep (pdhg_lp::update_sleep),
@@ -1584,10 +1789,10 @@ double pdhg_dual_solver(Graph<VectorType>& G,
             }
             // the bound is checked every 10th iteration (on BSDS the best bound of a round is that of its last
             // iterate; near convergence the iterates oscillate)
-            if (lp.iterate(since_restart, it % 10 == 0 ? &best_lb : nullptr))
-                ++y_version;
+            lp.iterate(since_restart, nullptr, it % 10 == 0);
             if (lp.sep_avg)
-                thrust::transform(lp.ga.begin(), lp.ga.end(), lp.g.begin(), lp.ga.begin(), thrust::plus<float>());
+                thrust::transform(pdhg_detail::exec_nosync<VectorType>::get(), lp.ga.begin(), lp.ga.end(), lp.g.begin(),
+                                  lp.ga.begin(), thrust::plus<float>());
             ++since_restart;
             if (since_restart == restart_period)
             {
@@ -1595,6 +1800,7 @@ double pdhg_dual_solver(Graph<VectorType>& G,
                 since_restart = 0;
             }
         }
+        y_version += lp.end_device_bound(best_lb);
         // the last iterate's bound
         lp.compute_reduced_costs(lp.y);
         const double lb = lp.bound_of(lp.y);
@@ -1622,9 +1828,9 @@ double pdhg_dual_solver(Graph<VectorType>& G,
 extern template
 double pdhg_dual_solver<thrust::host_vector>(
     Graph<thrust::host_vector>&, const Graph<thrust::host_vector>&, const Graph<thrust::host_vector>&,
-    bool, int, int, int, float, bool, long long, float, int, int, const pdhg_band_options&);
+    bool, int, int, int, float, bool, long long, float, int, int, const pdhg_band_options&, bool*);
 
 extern template
 double pdhg_dual_solver<thrust::device_vector>(
     Graph<thrust::device_vector>&, const Graph<thrust::device_vector>&, const Graph<thrust::device_vector>&,
-    bool, int, int, int, float, bool, long long, float, int, int, const pdhg_band_options&);
+    bool, int, int, int, float, bool, long long, float, int, int, const pdhg_band_options&, bool*);

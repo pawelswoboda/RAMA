@@ -4,6 +4,8 @@
 #include "find_triangles_test.h" // for build_positive_csr
 #include "random_graph.h"
 #include "test.h"
+#include <random>
+#include <string>
 #include <vector>
 #include <tuple>
 #include <set>
@@ -28,14 +30,13 @@ template<template<typename> class VectorType>
 void test_single_pentagon()
 {
     // Positive edges: 0-1, 1-2, 2-3, 3-4
-    auto [offsets, col_ids, costs] = build_positive_csr<VectorType>(5, {0, 1, 2, 3}, {1, 2, 3, 4});
+    auto [offsets, col_ids] = build_positive_csr<VectorType>(5, {0, 1, 2, 3}, {1, 2, 3, 4});
 
     VectorType<int> rep_tails(1); rep_tails[0] = 0;
     VectorType<int> rep_heads(1); rep_heads[0] = 4;
-    VectorType<float> rep_costs(1); rep_costs[0] = -1.0f;
 
-    auto [v1, v2, v3, strength] = find_pentagons<VectorType>(
-        rep_tails, rep_heads, offsets, col_ids, costs, rep_costs);
+    auto [v1, v2, v3] = find_pentagons<VectorType>(
+        rep_tails, rep_heads, offsets, col_ids);
 
     test(v1.size() == 3, "single pent: should find 3 triangles, found " + std::to_string(v1.size()));
     // Sorted triangles from pentagon 0-1-2-3-4: (0,1,4), (1,2,4), (2,3,4)
@@ -60,14 +61,13 @@ template<template<typename> class VectorType>
 void test_no_pentagons()
 {
     // Positive edges: 0-1, 3-4 (disconnected)
-    auto [offsets, col_ids, costs] = build_positive_csr<VectorType>(5, {0, 3}, {1, 4});
+    auto [offsets, col_ids] = build_positive_csr<VectorType>(5, {0, 3}, {1, 4});
 
     VectorType<int> rep_tails(1); rep_tails[0] = 0;
     VectorType<int> rep_heads(1); rep_heads[0] = 4;
-    VectorType<float> rep_costs(1); rep_costs[0] = -1.0f;
 
-    auto [v1, v2, v3, strength] = find_pentagons<VectorType>(
-        rep_tails, rep_heads, offsets, col_ids, costs, rep_costs);
+    auto [v1, v2, v3] = find_pentagons<VectorType>(
+        rep_tails, rep_heads, offsets, col_ids);
 
     test(v1.size() == 0, "no pents: should find 0 triangles");
 }
@@ -76,14 +76,13 @@ void test_no_pentagons()
 template<template<typename> class VectorType>
 void test_pent_empty_input()
 {
-    auto [offsets, col_ids, costs] = build_positive_csr<VectorType>(5, {0, 1, 2, 3}, {1, 2, 3, 4});
+    auto [offsets, col_ids] = build_positive_csr<VectorType>(5, {0, 1, 2, 3}, {1, 2, 3, 4});
 
     VectorType<int> rep_tails;
     VectorType<int> rep_heads;
-    VectorType<float> rep_costs;
 
-    auto [v1, v2, v3, strength] = find_pentagons<VectorType>(
-        rep_tails, rep_heads, offsets, col_ids, costs, rep_costs);
+    auto [v1, v2, v3] = find_pentagons<VectorType>(
+        rep_tails, rep_heads, offsets, col_ids);
 
     test(v1.size() == 0, "empty input: should find 0 triangles");
 }
@@ -110,15 +109,14 @@ template<template<typename> class VectorType>
 void test_two_pentagons_shared_repulsive_edge()
 {
     // Positive edges: 0-1, 1-2, 2-3, 3-4, 0-5, 5-6, 6-7, 7-4
-    auto [offsets, col_ids, costs] = build_positive_csr<VectorType>(
+    auto [offsets, col_ids] = build_positive_csr<VectorType>(
         8, {0, 1, 2, 3, 0, 5, 6, 7}, {1, 2, 3, 4, 5, 6, 7, 4});
 
     VectorType<int> rep_tails(1); rep_tails[0] = 0;
     VectorType<int> rep_heads(1); rep_heads[0] = 4;
-    VectorType<float> rep_costs(1); rep_costs[0] = -1.0f;
 
-    auto [v1, v2, v3, strength] = find_pentagons<VectorType>(
-        rep_tails, rep_heads, offsets, col_ids, costs, rep_costs);
+    auto [v1, v2, v3] = find_pentagons<VectorType>(
+        rep_tails, rep_heads, offsets, col_ids);
 
     test(v1.size() == 6, "two pents shared edge: should find 6 triangles, found "
         + std::to_string(v1.size()));
@@ -134,10 +132,13 @@ void test_two_pentagons_shared_repulsive_edge()
 // Brute-force: enumerate all 5-cycles v1-a-m-b-v2 where (v1,v2) is repulsive
 // and (v1,a), (a,m), (m,b), (b,v2) are all positive. All 5 nodes must be distinct.
 // Each pentagon is decomposed into 3 sorted triangles.
+// With max_triangles > 0, the repulsive edges whose triangles (three per pentagon, before deduplication) end beyond
+// that number when counted in the order of the edges are left out, as the cap of find_pentagons does.
 inline std::vector<std::tuple<int,int,int>> brute_force_pentagons(
     const int num_nodes,
     const std::vector<int>& rep_tails, const std::vector<int>& rep_heads,
-    const std::vector<int>& pos_tails, const std::vector<int>& pos_heads)
+    const std::vector<int>& pos_tails, const std::vector<int>& pos_heads,
+    const long long max_triangles = 0)
 {
     std::set<std::pair<int,int>> pos_adj;
     std::vector<std::vector<int>> adj(num_nodes);
@@ -157,10 +158,12 @@ inline std::vector<std::tuple<int,int,int>> brute_force_pentagons(
     };
 
     std::set<std::tuple<int,int,int>> result_set;
+    long long num_before = 0;
     for (size_t i = 0; i < rep_tails.size(); ++i)
     {
         const int v1 = rep_tails[i];
         const int v2 = rep_heads[i];
+        std::vector<std::tuple<int,int,int>> edge_triangles;
         // Enumerate all neighbours a of v1, b of v2
         for (int a : adj[v1])
         {
@@ -174,12 +177,15 @@ inline std::vector<std::tuple<int,int,int>> brute_force_pentagons(
                     if (m == v1 || m == v2 || m == a || m == b) continue;
                     if (!pos_adj.count({m, b})) continue;
                     // Found pentagon v1-a-m-b-v2
-                    result_set.insert(sorted_tri(v1, v2, a));
-                    result_set.insert(sorted_tri(v2, a, m));
-                    result_set.insert(sorted_tri(v2, m, b));
+                    edge_triangles.push_back(sorted_tri(v1, v2, a));
+                    edge_triangles.push_back(sorted_tri(v2, a, m));
+                    edge_triangles.push_back(sorted_tri(v2, m, b));
                 }
             }
         }
+        if (max_triangles == 0 || num_before + (long long)edge_triangles.size() <= max_triangles)
+            result_set.insert(edge_triangles.begin(), edge_triangles.end());
+        num_before += edge_triangles.size();
     }
 
     std::vector<std::tuple<int,int,int>> result(result_set.begin(), result_set.end());
@@ -202,35 +208,30 @@ void test_pent_random_graphs()
         auto rg = generate_random_graph(num_nodes, edge_prob, seed);
 
         std::vector<int> pos_tails, pos_heads, neg_tails, neg_heads;
-        std::vector<float> pos_costs_vec, neg_costs_vec;
         for (size_t i = 0; i < rg.tails.size(); ++i)
         {
             if (rg.costs[i] < 0.0f)
             {
                 neg_tails.push_back(rg.tails[i]);
                 neg_heads.push_back(rg.heads[i]);
-                neg_costs_vec.push_back(rg.costs[i]);
             }
             else
             {
                 pos_tails.push_back(rg.tails[i]);
                 pos_heads.push_back(rg.heads[i]);
-                pos_costs_vec.push_back(rg.costs[i]);
             }
         }
 
         if (pos_tails.empty() || neg_tails.empty())
             continue;
 
-        auto [offsets, col_ids, csr_costs] = build_positive_csr<VectorType>(
-            rg.num_nodes, pos_tails, pos_heads, pos_costs_vec);
+        auto [offsets, col_ids] = build_positive_csr<VectorType>(rg.num_nodes, pos_tails, pos_heads);
 
         VectorType<int> rep_tails(neg_tails.begin(), neg_tails.end());
         VectorType<int> rep_heads(neg_heads.begin(), neg_heads.end());
-        VectorType<float> rep_costs(neg_costs_vec.begin(), neg_costs_vec.end());
 
-        auto [v1, v2, v3, strength] = find_pentagons<VectorType>(
-            rep_tails, rep_heads, offsets, col_ids, csr_costs, rep_costs);
+        auto [v1, v2, v3] = find_pentagons<VectorType>(
+            rep_tails, rep_heads, offsets, col_ids);
 
         thrust::host_vector<int> h_v1(v1), h_v2(v2), h_v3(v3);
 
@@ -250,9 +251,64 @@ void test_pent_random_graphs()
     }
 }
 
+// Graphs with hubs (a few nodes adjacent to most others, as the large clusters of contracted graphs) and many
+// repulsive edges, so that the count pass takes several chunks, and the cap on the number of triangles: below the
+// first edge, inside the first chunk, in a later chunk, and out of reach.
+template<template<typename> class VectorType>
+void test_pent_hubs_and_cap()
+{
+    for (int num_hubs : {1, 3})
+    {
+        const int n = 150;
+        std::mt19937 gen(11 + num_hubs);
+        std::uniform_real_distribution<float> u01(0.0f, 1.0f);
+        std::vector<int> pos_tails, pos_heads, neg_tails, neg_heads;
+        for (int i = 0; i < n; ++i)
+        for (int j = i + 1; j < n; ++j)
+        {
+            const bool hub_edge = i < num_hubs;
+            const float r = u01(gen);
+            if (hub_edge && j < num_hubs)        // hubs repel each other
+                { neg_tails.push_back(j); neg_heads.push_back(i); }
+            else if (r < (hub_edge ? 0.8f : 0.03f))
+                { pos_tails.push_back(i); pos_heads.push_back(j); }
+            else if (r > 0.9f)
+                { neg_tails.push_back(i); neg_heads.push_back(j); }
+        }
+
+        auto [offsets, col_ids] = build_positive_csr<VectorType>(n, pos_tails, pos_heads);
+        VectorType<int> rep_tails(neg_tails.begin(), neg_tails.end());
+        VectorType<int> rep_heads(neg_heads.begin(), neg_heads.end());
+
+        const size_t num_all = brute_force_pentagons(n, neg_tails, neg_heads, pos_tails, pos_heads).size();
+        size_t num_capped = 0; // caps that leave out a part of the triangles, but not all
+        for (const long long max_triangles : {0LL, 2LL, 300LL, 5000LL, 50000LL, 400000LL, 1LL << 40})
+        {
+            auto [v1, v2, v3] = find_pentagons<VectorType>(
+                rep_tails, rep_heads, offsets, col_ids, max_triangles);
+            thrust::host_vector<int> h_v1(v1), h_v2(v2), h_v3(v3);
+            std::vector<std::tuple<int,int,int>> found;
+            for (size_t i = 0; i < h_v1.size(); ++i)
+                found.push_back({h_v1[i], h_v2[i], h_v3[i]});
+            test(std::is_sorted(found.begin(), found.end()), "pent triangles should be sorted");
+
+            auto expected = brute_force_pentagons(n, neg_tails, neg_heads, pos_tails, pos_heads, max_triangles);
+            const std::string label = "hubs=" + std::to_string(num_hubs) + " cap=" + std::to_string(max_triangles);
+            test(found.size() == expected.size(), label + ": pent triangle count mismatch ("
+                + std::to_string(found.size()) + " vs " + std::to_string(expected.size()) + ")");
+            test(found == expected, label + ": pent triangle content mismatch");
+            if (expected.size() > 0 && expected.size() < num_all)
+                ++num_capped;
+        }
+        test(neg_tails.size() > 128, "pent cap: the count should take more than one chunk");
+        test(num_capped >= 2, "pent cap: the caps should cut inside the edge list");
+    }
+}
+
 template<template<typename> class VectorType>
 void run_all_find_pentagons_tests()
 {
+    test_pent_hubs_and_cap<VectorType>();
     test_single_pentagon<VectorType>();
     test_no_pentagons<VectorType>();
     test_pent_empty_input<VectorType>();

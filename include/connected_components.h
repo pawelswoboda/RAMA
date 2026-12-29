@@ -54,6 +54,10 @@ VectorType<int> compute_cc(const int num_nodes,
     int* const L = thrust::raw_pointer_cast(labels.data());
     auto e_first = thrust::make_zip_iterator(thrust::make_tuple(tails.begin(), heads.begin()));
     auto e_last = e_first + m;
+    // The termination tests set a flag inside the kernels instead of counting (a reduction with its temporary
+    // allocation per test). Writing the flag needs no synchronization: every writer stores the same value.
+    VectorType<int> flag(1);
+    int* const F = thrust::raw_pointer_cast(flag.data());
     while (true)
     {
         // hook the larger root of every edge between two trees below the smaller one
@@ -65,14 +69,20 @@ VectorType<int> compute_cc(const int num_nodes,
             if (lo < L[hi])
                 L[hi] = lo;
         });
-        // pointer jumping until every node points to its root
-        while (thrust::count_if(labels.begin(), labels.end(),
-                   [L] CCOMP_HOST_DEVICE (const int l) { return L[l] != l; }) > 0)
-            thrust::transform(labels.begin(), labels.end(), labels.begin(),
-                [L] CCOMP_HOST_DEVICE (const int l) { return L[l]; });
+        // pointer jumping until a pass changes no label, i.e. every node points to its root
+        do
+        {
+            flag[0] = 0;
+            thrust::for_each(labels.begin(), labels.end(), [L, F] CCOMP_HOST_DEVICE (int& l) {
+                const int p = L[l];
+                if (p != l) { l = p; F[0] = 1; }
+            });
+        } while (flag[0] != 0);
         // done when no edge joins two trees
-        if (thrust::count_if(e_first, e_last, [L] CCOMP_HOST_DEVICE (const thrust::tuple<int,int>& e) {
-                return L[thrust::get<0>(e)] != L[thrust::get<1>(e)]; }) == 0)
+        flag[0] = 0;
+        thrust::for_each(e_first, e_last, [L, F] CCOMP_HOST_DEVICE (const thrust::tuple<int,int>& e) {
+            if (L[thrust::get<0>(e)] != L[thrust::get<1>(e)]) F[0] = 1; });
+        if (flag[0] == 0)
             break;
     }
 

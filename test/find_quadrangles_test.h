@@ -27,14 +27,13 @@ template<template<typename> class VectorType>
 void test_single_quadrangle()
 {
     // Positive edges: 0-1, 1-2, 2-3
-    auto [offsets, col_ids, costs] = build_positive_csr<VectorType>(4, {0, 1, 2}, {1, 2, 3});
+    auto [offsets, col_ids] = build_positive_csr<VectorType>(4, {0, 1, 2}, {1, 2, 3});
 
     VectorType<int> rep_tails(1); rep_tails[0] = 0;
     VectorType<int> rep_heads(1); rep_heads[0] = 3;
-    VectorType<float> rep_costs(1); rep_costs[0] = -1.0f;
 
-    auto [v1, v2, v3, strength] = find_quadrangles<VectorType>(
-        rep_tails, rep_heads, offsets, col_ids, costs, rep_costs);
+    auto [v1, v2, v3] = find_quadrangles<VectorType>(
+        rep_tails, rep_heads, offsets, col_ids);
 
     test(v1.size() == 2, "single quad: should find 2 triangles");
     // Sorted triangles from quad 0-1-2-3: (0,1,3) and (1,2,3)
@@ -54,14 +53,13 @@ template<template<typename> class VectorType>
 void test_no_quadrangles()
 {
     // Positive edges: 0-1, 2-3 (disconnected)
-    auto [offsets, col_ids, costs] = build_positive_csr<VectorType>(4, {0, 2}, {1, 3});
+    auto [offsets, col_ids] = build_positive_csr<VectorType>(4, {0, 2}, {1, 3});
 
     VectorType<int> rep_tails(1); rep_tails[0] = 0;
     VectorType<int> rep_heads(1); rep_heads[0] = 3;
-    VectorType<float> rep_costs(1); rep_costs[0] = -1.0f;
 
-    auto [v1, v2, v3, strength] = find_quadrangles<VectorType>(
-        rep_tails, rep_heads, offsets, col_ids, costs, rep_costs);
+    auto [v1, v2, v3] = find_quadrangles<VectorType>(
+        rep_tails, rep_heads, offsets, col_ids);
 
     test(v1.size() == 0, "no quads: should find 0 triangles");
 }
@@ -85,15 +83,14 @@ template<template<typename> class VectorType>
 void test_multiple_quadrangles_one_edge()
 {
     // 4 nodes, positive edges: 0-1, 0-2, 1-2, 1-3, 2-3
-    auto [offsets, col_ids, costs] = build_positive_csr<VectorType>(
+    auto [offsets, col_ids] = build_positive_csr<VectorType>(
         4, {0, 0, 1, 1, 2}, {1, 2, 2, 3, 3});
 
     VectorType<int> rep_tails(1); rep_tails[0] = 0;
     VectorType<int> rep_heads(1); rep_heads[0] = 3;
-    VectorType<float> rep_costs(1); rep_costs[0] = -1.0f;
 
-    auto [v1, v2, v3, strength] = find_quadrangles<VectorType>(
-        rep_tails, rep_heads, offsets, col_ids, costs, rep_costs);
+    auto [v1, v2, v3] = find_quadrangles<VectorType>(
+        rep_tails, rep_heads, offsets, col_ids);
 
     // Two quadrangles: 0-1-2-3 and 0-2-1-3
     // Triangles (deduplicated): (0,1,3), (1,2,3), (0,2,3)
@@ -111,14 +108,13 @@ void test_multiple_quadrangles_one_edge()
 template<template<typename> class VectorType>
 void test_quad_empty_input()
 {
-    auto [offsets, col_ids, costs] = build_positive_csr<VectorType>(3, {0, 1}, {2, 2});
+    auto [offsets, col_ids] = build_positive_csr<VectorType>(3, {0, 1}, {2, 2});
 
     VectorType<int> rep_tails;
     VectorType<int> rep_heads;
-    VectorType<float> rep_costs;
 
-    auto [v1, v2, v3, strength] = find_quadrangles<VectorType>(
-        rep_tails, rep_heads, offsets, col_ids, costs, rep_costs);
+    auto [v1, v2, v3] = find_quadrangles<VectorType>(
+        rep_tails, rep_heads, offsets, col_ids);
 
     test(v1.size() == 0, "empty input: should find 0 triangles");
 }
@@ -195,35 +191,30 @@ void test_quad_random_graphs()
         auto rg = generate_random_graph(num_nodes, edge_prob, seed);
 
         std::vector<int> pos_tails, pos_heads, neg_tails, neg_heads;
-        std::vector<float> pos_costs_vec, neg_costs_vec;
         for (size_t i = 0; i < rg.tails.size(); ++i)
         {
             if (rg.costs[i] < 0.0f)
             {
                 neg_tails.push_back(rg.tails[i]);
                 neg_heads.push_back(rg.heads[i]);
-                neg_costs_vec.push_back(rg.costs[i]);
             }
             else
             {
                 pos_tails.push_back(rg.tails[i]);
                 pos_heads.push_back(rg.heads[i]);
-                pos_costs_vec.push_back(rg.costs[i]);
             }
         }
 
         if (pos_tails.empty() || neg_tails.empty())
             continue;
 
-        auto [offsets, col_ids, csr_costs] = build_positive_csr<VectorType>(
-            rg.num_nodes, pos_tails, pos_heads, pos_costs_vec);
+        auto [offsets, col_ids] = build_positive_csr<VectorType>(rg.num_nodes, pos_tails, pos_heads);
 
         VectorType<int> rep_tails(neg_tails.begin(), neg_tails.end());
         VectorType<int> rep_heads(neg_heads.begin(), neg_heads.end());
-        VectorType<float> rep_costs(neg_costs_vec.begin(), neg_costs_vec.end());
 
-        auto [v1, v2, v3, strength] = find_quadrangles<VectorType>(
-            rep_tails, rep_heads, offsets, col_ids, csr_costs, rep_costs);
+        auto [v1, v2, v3] = find_quadrangles<VectorType>(
+            rep_tails, rep_heads, offsets, col_ids);
 
         thrust::host_vector<int> h_v1(v1), h_v2(v2), h_v3(v3);
 
@@ -254,29 +245,27 @@ void test_quad_hubs_and_cap()
         std::mt19937 gen(7 + num_hubs);
         std::uniform_real_distribution<float> u01(0.0f, 1.0f);
         std::vector<int> pos_tails, pos_heads, neg_tails, neg_heads;
-        std::vector<float> pos_costs_vec, neg_costs_vec;
         for (int i = 0; i < n; ++i)
         for (int j = i + 1; j < n; ++j)
         {
             const bool hub_edge = i < num_hubs;
             const float r = u01(gen);
             if (hub_edge && j < num_hubs)        // hubs repel each other
-                { neg_tails.push_back(j); neg_heads.push_back(i); neg_costs_vec.push_back(-1.0f - r); }
+                { neg_tails.push_back(j); neg_heads.push_back(i); }
             else if (r < (hub_edge ? 0.8f : 0.03f))
-                { pos_tails.push_back(i); pos_heads.push_back(j); pos_costs_vec.push_back(0.1f + u01(gen)); }
+                { pos_tails.push_back(i); pos_heads.push_back(j); }
             else if (r > (hub_edge ? 0.9f : 0.98f))
-                { neg_tails.push_back(i); neg_heads.push_back(j); neg_costs_vec.push_back(-0.1f - u01(gen)); }
+                { neg_tails.push_back(i); neg_heads.push_back(j); }
         }
 
-        auto [offsets, col_ids, csr_costs] = build_positive_csr<VectorType>(n, pos_tails, pos_heads, pos_costs_vec);
+        auto [offsets, col_ids] = build_positive_csr<VectorType>(n, pos_tails, pos_heads);
         VectorType<int> rep_tails(neg_tails.begin(), neg_tails.end());
         VectorType<int> rep_heads(neg_heads.begin(), neg_heads.end());
-        VectorType<float> rep_costs(neg_costs_vec.begin(), neg_costs_vec.end());
 
         for (const long long max_triangles : {0LL, 2LL, 500LL, 20000LL, 200000LL})
         {
-            auto [v1, v2, v3, strength] = find_quadrangles<VectorType>(
-                rep_tails, rep_heads, offsets, col_ids, csr_costs, rep_costs, max_triangles);
+            auto [v1, v2, v3] = find_quadrangles<VectorType>(
+                rep_tails, rep_heads, offsets, col_ids, max_triangles);
             thrust::host_vector<int> h_v1(v1), h_v2(v2), h_v3(v3);
             std::vector<std::tuple<int,int,int>> found;
             for (size_t i = 0; i < h_v1.size(); ++i)
@@ -292,9 +281,53 @@ void test_quad_hubs_and_cap()
     }
 }
 
+// The deduplication sorts packed keys if the node ids fit into them and tuples otherwise; both give the sorted
+// unique triangles.
+template<template<typename> class VectorType>
+void test_deduplicate_triangles()
+{
+    for (const long long num_nodes : {1LL << 21, (1LL << 21) + 1, 1LL << 30})
+    {
+        const int top = (int)num_nodes - 1; // largest node id
+        std::mt19937 gen(3);
+        std::vector<std::tuple<int,int,int>> tris;
+        for (int i = 0; i < 2000; ++i)
+        {
+            // few distinct nodes, half of them at the upper end of the id range: many duplicates
+            int ids[3];
+            for (int& id : ids)
+            {
+                const int r = gen() % 12;
+                id = r < 6 ? r : top - (r - 6);
+            }
+            std::sort(ids, ids + 3);
+            if (ids[0] != ids[1] && ids[1] != ids[2])
+                tris.push_back({ids[0], ids[1], ids[2]});
+        }
+        VectorType<int> v1(tris.size()), v2(tris.size()), v3(tris.size());
+        for (size_t i = 0; i < tris.size(); ++i)
+        {
+            v1[i] = std::get<0>(tris[i]);
+            v2[i] = std::get<1>(tris[i]);
+            v3[i] = std::get<2>(tris[i]);
+        }
+        deduplicate_triangles<VectorType>(v1, v2, v3, num_nodes);
+
+        const std::set<std::tuple<int,int,int>> expected_set(tris.begin(), tris.end());
+        const std::vector<std::tuple<int,int,int>> expected(expected_set.begin(), expected_set.end());
+        thrust::host_vector<int> h_v1(v1), h_v2(v2), h_v3(v3);
+        std::vector<std::tuple<int,int,int>> found;
+        for (size_t i = 0; i < h_v1.size(); ++i)
+            found.push_back({h_v1[i], h_v2[i], h_v3[i]});
+        test(expected.size() < tris.size(), "dedup: the input should have duplicates");
+        test(found == expected, "dedup with " + std::to_string(num_nodes) + " nodes: sorted unique triangles");
+    }
+}
+
 template<template<typename> class VectorType>
 void run_all_find_quadrangles_tests()
 {
+    test_deduplicate_triangles<VectorType>();
     test_quad_hubs_and_cap<VectorType>();
     test_single_quadrangle<VectorType>();
     test_no_quadrangles<VectorType>();

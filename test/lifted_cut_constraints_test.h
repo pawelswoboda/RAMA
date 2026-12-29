@@ -410,6 +410,85 @@ void test_random_validity()
     std::cout << "passed\n";
 }
 
+// Test 11: lifted_cut_candidates_exist on small cases.
+template<template<typename> class VectorType>
+void test_cut_candidates_small()
+{
+    std::cout << "test_cut_candidates_small ... ";
+
+    {   // lifted edge across the two components of the attractive base edges
+        auto base = make_graph<VectorType>(3, {0, 1}, {1, 2}, {5.0f, -3.0f});
+        auto lifted = make_graph<VectorType>(3, {0}, {2}, {10.0f});
+        test(lifted_cut_candidates_exist<VectorType>(base, lifted), "expected a candidate");
+    }
+    {   // one component
+        auto base = make_graph<VectorType>(3, {0, 1}, {1, 2}, {3.0f, 5.0f});
+        auto lifted = make_graph<VectorType>(3, {0}, {2}, {10.0f});
+        test(!lifted_cut_candidates_exist<VectorType>(base, lifted), "expected no candidate in one component");
+    }
+    {   // the only lifted edge across components is repulsive
+        auto base = make_graph<VectorType>(3, {0, 1}, {1, 2}, {5.0f, -3.0f});
+        auto lifted = make_graph<VectorType>(3, {0, 0}, {1, 2}, {4.0f, -2.0f});
+        test(!lifted_cut_candidates_exist<VectorType>(base, lifted), "expected no candidate for a repulsive lifted edge");
+    }
+    {   // a base edge with cost 0 does not join its endpoints
+        auto base = make_graph<VectorType>(2, {0}, {1}, {0.0f});
+        auto lifted = make_graph<VectorType>(2, {0}, {1}, {1.0f});
+        test(lifted_cut_candidates_exist<VectorType>(base, lifted), "expected a candidate across a base edge with cost 0");
+    }
+    {   // empty graphs
+        auto base = make_graph<VectorType>(3, {0, 1}, {1, 2}, {3.0f, -5.0f});
+        Graph<VectorType> empty;
+        test(!lifted_cut_candidates_exist<VectorType>(base, empty), "expected no candidate for empty lifted");
+        test(!lifted_cut_candidates_exist<VectorType>(empty, base), "expected no candidate for empty base");
+    }
+
+    std::cout << "passed\n";
+}
+
+// Test 12: without candidates, find_lifted_cut_constraints returns no factor for any threshold tau >= 0.
+template<template<typename> class VectorType>
+void test_cut_candidates_random()
+{
+    std::cout << "test_cut_candidates_random ... ";
+
+    const int sizes[] = {8, 15, 30, 50};
+    const double base_probs[] = {0.05, 0.15, 0.3};
+    const double lifted_probs[] = {0.02, 0.1, 0.3};
+    const float taus[] = {0.0f, 0.1f, 0.5f, 1.0f, 3.0f};
+
+    unsigned seed = 500;
+    int num_without = 0, num_with = 0;
+    for (int n : sizes)
+    for (double bp : base_probs)
+    for (double lp : lifted_probs)
+    for (int rep = 0; rep < 4; ++rep)
+    {
+        auto rg = generate_random_graph(n, bp, lp, seed++);
+        if (rg.tails.empty() || rg.lifted_tails.empty())
+            continue;
+
+        auto base = make_graph<VectorType>(rg.num_nodes, rg.tails, rg.heads, rg.costs);
+        auto lifted = make_graph<VectorType>(rg.num_nodes,
+            rg.lifted_tails, rg.lifted_heads, rg.lifted_costs);
+
+        const bool candidates = lifted_cut_candidates_exist<VectorType>(base, lifted);
+        (candidates ? num_with : num_without)++;
+        if (candidates)
+            continue;
+        for (const float tau : taus)
+        {
+            auto factors = find_lifted_cut_constraints<VectorType>(base, lifted, false, tau);
+            test(factors.num_factors == 0,
+                "factors without candidates (n=" + std::to_string(n) + ",seed=" + std::to_string(seed - 1)
+                + ",tau=" + std::to_string(tau) + ")");
+        }
+    }
+    test(num_without > 0 && num_with > 0, "expected instances with and without candidates");
+
+    std::cout << "passed\n";
+}
+
 template<template<typename> class VectorType>
 void run_all_lifted_cut_constraints_tests()
 {
@@ -423,4 +502,6 @@ void run_all_lifted_cut_constraints_tests()
     test_empty_lifted<VectorType>();
     test_no_positive_lifted<VectorType>();
     test_random_validity<VectorType>();
+    test_cut_candidates_small<VectorType>();
+    test_cut_candidates_random<VectorType>();
 }

@@ -22,12 +22,15 @@
 #include <thrust/scan.h>
 #include <thrust/extrema.h>
 #include <thrust/unique.h>
+#include <thrust/binary_search.h>
+#include <thrust/iterator/transform_iterator.h>
 #include <thrust/count.h>
 #include <thrust/swap.h>
 #include <thrust/iterator/zip_iterator.h>
 #include <thrust/iterator/counting_iterator.h>
 #include <thrust/iterator/constant_iterator.h>
 #include <thrust/iterator/discard_iterator.h>
+#include <thrust/iterator/permutation_iterator.h>
 #include <thrust/tuple.h>
 #include <thrust/functional.h>
 
@@ -122,17 +125,16 @@ struct is_reverse_edge {
 
 // BFS expansion of frontier along MST adjacency
 template<template<typename> class VectorType>
-void expand_frontier(
+bool expand_frontier(
     frontier<VectorType>& f,
-    const VectorType<int>& mst_row_ids,
+    const VectorType<int>& mst_row_offsets,
     const VectorType<int>& mst_col_ids,
     const VectorType<float>& mst_data,
-    const int num_nodes)
+    const size_t max_size = std::numeric_limits<size_t>::max())
 {
+    // Returns false (and leaves f as it is) if the expanded frontier would have more than max_size entries.
     if (f.size() == 0)
-        return;
-
-    const VectorType<int> mst_row_offsets = compute_offsets<VectorType>(mst_row_ids, num_nodes - 1);
+        return true;
 
     // Output offsets: every frontier node expands to its MST neighbours except its parent (seeds have parent -1)
     VectorType<int> v_frontier_offsets(f.size() + 1, 0);
@@ -145,6 +147,8 @@ void expand_frontier(
     }
     thrust::exclusive_scan(v_frontier_offsets.begin(), v_frontier_offsets.end(), v_frontier_offsets.begin());
     const int num_expansions = v_frontier_offsets[f.size()];
+    if ((size_t)num_expansions > max_size)
+        return false;
 
     VectorType<int> expanded_frontier(num_expansions);
     VectorType<int> expanded_rep_edges(num_expansions);
@@ -216,6 +220,7 @@ void expand_frontier(
         std::move(expanded_rep_edges),
         std::move(expanded_bottleneck_edge_index),
         std::move(expanded_bottleneck_edge_value));
+    return true;
 }
 
 // Find intersecting BFS paths and remove bottleneck MST edges
@@ -424,14 +429,266 @@ bool filter_by_thresholding(
     return true;
 }
 
+// Connected components of the MST and removal of the repulsive edges that cross components, like filter_by_cc but
+// without frontiers (used once the BFS has stopped).
+template<template<typename> class VectorType>
+int filter_conflicts_by_cc(
+    VectorType<int>& cc_labels,
+    const VectorType<int>& mst_row_ids,
+    const VectorType<int>& mst_col_ids,
+    VectorType<int>& rep_row_ids,
+    VectorType<int>& rep_col_ids,
+    const int num_nodes)
+{
+    cc_labels = connected_components::compute_cc<VectorType>(num_nodes, mst_row_ids, mst_col_ids);
+    const int* cc_ptr = thrust::raw_pointer_cast(cc_labels.data());
+    auto first_rep = thrust::make_zip_iterator(thrust::make_tuple(rep_row_ids.begin(), rep_col_ids.begin()));
+    auto last_valid = thrust::remove_if(first_rep, first_rep + rep_row_ids.size(),
+        [cc_ptr] EC_HOST_DEVICE (const thrust::tuple<int, int>& t) {
+            return cc_ptr[thrust::get<0>(t)] != cc_ptr[thrust::get<1>(t)];
+        });
+    const int num_rep_edges = std::distance(first_rep, last_valid);
+    rep_row_ids.resize(num_rep_edges);
+    rep_col_ids.resize(num_rep_edges);
+    return num_rep_edges;
+}
+
+// Number of repulsive edges with both endpoints in one component.
+template<template<typename> class VectorType>
+int count_valid_conflicts(
+    const VectorType<int>& cc_labels,
+    const VectorType<int>& rep_row_ids,
+    const VectorType<int>& rep_col_ids)
+{
+    const int* cc_ptr = thrust::raw_pointer_cast(cc_labels.data());
+    auto first_rep = thrust::make_zip_iterator(thrust::make_tuple(rep_row_ids.begin(), rep_col_ids.begin()));
+    return thrust::count_if(first_rep, first_rep + rep_row_ids.size(),
+        [cc_ptr] EC_HOST_DEVICE (const thrust::tuple<int, int>& t) {
+            return cc_ptr[thrust::get<0>(t)] == cc_ptr[thrust::get<1>(t)];
+        });
+}
+
+struct shift_right_func {
+    const int k;
+    EC_HOST_DEVICE int operator()(const int x) const { return x >> k; }
+};
+
+struct undirected_edge_key_func {
+    const long long n;
+    EC_HOST_DEVICE long long operator()(const thrust::tuple<int, int>& t) const
+    {
+        const long long a = thrust::get<0>(t), b = thrust::get<1>(t);
+        return a < b ? a * n + b : b * n + a;
+    }
+};
+
+// Removes from the MST (a forest, symmetric and COO sorted), for every valid conflict (repulsive edge with both
+// endpoints in one tree, cc_labels must be current), the cheapest edge on the tree path between its endpoints, all at
+// once. Afterwards no conflict is valid, because every conflict path has lost an edge. Unlike the BFS the work does
+// not depend on the length of the paths: the bottleneck edges are found by bisection on the rank of the tree edges
+// sorted by decreasing cost. The bottleneck of a path is its edge of largest rank, i.e. the last edge needed to connect
+// the two endpoints when edges are inserted by rank. Every conflict keeps a rank segment [lo, lo + 2^k) that contains
+// its bottleneck, and endpoint labels in the forest contracted by all edges of rank < lo. One round contracts the top
+// (cheaper to keep, lower rank) half of every segment that holds a conflict with one connected components call: if the
+// endpoints merge, the bottleneck is in the top half, otherwise the conflict moves to the bottom half with relabelled
+// endpoints, and so do the bottom half edges. After ceil(log2 m) rounds lo is the rank of the bottleneck.
+// Ties: edges of equal cost are ranked by their position in the COO sorted MST (stable sort), so among several
+// cheapest edges of a path the one with the largest (tail, head) is cut. Deterministic on host and device.
+// Only trees that hold a conflict take part, and edges whose segment holds no conflict are dropped every round.
+// Memory: transient, about 60 bytes per tree edge of the conflicted trees in the first round (less later), O(K) for
+// the K conflicts; no frontiers.
+// Returns the number of (undirected) edges cut.
+template<template<typename> class VectorType>
+int cut_bottlenecks_by_bisection(
+    VectorType<int>& mst_row_ids,
+    VectorType<int>& mst_col_ids,
+    VectorType<float>& mst_data,
+    const VectorType<int>& cc_labels,
+    const VectorType<int>& rep_row_ids,
+    const VectorType<int>& rep_col_ids,
+    const int num_nodes,
+    int& num_rounds)
+{
+    const int K = rep_row_ids.size();
+    const int num_directed = mst_row_ids.size();
+    num_rounds = 0;
+    if (K == 0 || num_directed == 0)
+        return 0;
+
+    // Tree edges (direction tail < head) of the trees that hold a conflict, as positions in the MST arrays.
+    VectorType<int> edge_of_rank(num_directed / 2);
+    {
+        VectorType<char> conflicted(num_nodes, 0);
+        char* conflicted_ptr = thrust::raw_pointer_cast(conflicted.data());
+        const int* cc_ptr = thrust::raw_pointer_cast(cc_labels.data());
+        thrust::for_each(rep_row_ids.begin(), rep_row_ids.end(),
+            [conflicted_ptr, cc_ptr] EC_HOST_DEVICE (const int v) { conflicted_ptr[cc_ptr[v]] = 1; });
+        auto first_mst = thrust::make_zip_iterator(thrust::make_tuple(mst_row_ids.begin(), mst_col_ids.begin()));
+        auto last = thrust::copy_if(thrust::make_counting_iterator<int>(0), thrust::make_counting_iterator<int>(num_directed),
+            first_mst, edge_of_rank.begin(),
+            [conflicted_ptr, cc_ptr] EC_HOST_DEVICE (const thrust::tuple<int, int>& t) {
+                return thrust::get<0>(t) < thrust::get<1>(t) && conflicted_ptr[cc_ptr[thrust::get<0>(t)]] != 0;
+            });
+        edge_of_rank.resize(std::distance(edge_of_rank.begin(), last));
+    }
+    const int m = edge_of_rank.size();
+    assert(m > 0);
+
+    // Rank = position after a stable sort by decreasing cost.
+    {
+        VectorType<float> cost(m);
+        thrust::gather(edge_of_rank.begin(), edge_of_rank.end(), mst_data.begin(), cost.begin());
+        thrust::stable_sort_by_key(cost.begin(), cost.end(), edge_of_rank.begin(), thrust::greater<float>());
+    }
+
+    // Active edges (rank and endpoint labels) and conflicts (segment start and endpoint labels).
+    VectorType<int> e_pos(m), e_a(m), e_b(m);
+    thrust::sequence(e_pos.begin(), e_pos.end());
+    thrust::gather(edge_of_rank.begin(), edge_of_rank.end(), mst_row_ids.begin(), e_a.begin());
+    thrust::gather(edge_of_rank.begin(), edge_of_rank.end(), mst_col_ids.begin(), e_b.begin());
+    VectorType<int> q_lo(K, 0), q_x(rep_row_ids), q_y(rep_col_ids);
+
+    int k = 0;
+    while ((1ll << k) < m)
+        k++;
+    // Labels of one segment are unique only inside that segment, so nodes are identified by (segment, label).
+    long long label_bound = num_nodes;
+    for (; k > 0; --k)
+    {
+        num_rounds++;
+        // Drop the edges whose segment holds no conflict.
+        {
+            VectorType<int> q_seg(K);
+            thrust::transform(q_lo.begin(), q_lo.end(), q_seg.begin(), shift_right_func({k}));
+            thrust::sort(q_seg.begin(), q_seg.end());
+            q_seg.resize(std::distance(q_seg.begin(), thrust::unique(q_seg.begin(), q_seg.end())));
+            VectorType<bool> used(e_pos.size());
+            thrust::binary_search(q_seg.begin(), q_seg.end(),
+                thrust::make_transform_iterator(e_pos.begin(), shift_right_func({k})),
+                thrust::make_transform_iterator(e_pos.end(), shift_right_func({k})), used.begin());
+            auto first_e = thrust::make_zip_iterator(thrust::make_tuple(e_pos.begin(), e_a.begin(), e_b.begin()));
+            auto last_e = thrust::remove_if(first_e, first_e + e_pos.size(), used.begin(), thrust::logical_not<bool>());
+            const int num_used = std::distance(first_e, last_e);
+            e_pos.resize(num_used);
+            e_a.resize(num_used);
+            e_b.resize(num_used);
+        }
+        const int ne = e_pos.size();
+
+        // Consecutive ids for the (segment, label) pairs of all edge and conflict endpoints:
+        // ids = [edge tails, edge heads, conflict tails, conflict heads].
+        VectorType<int> ids(2 * (size_t)ne + 2 * (size_t)K);
+        int nc;
+        {
+            const long long bound = label_bound;
+            const int kk = k;
+            auto key_func = [bound, kk] EC_HOST_DEVICE (const int pos, const int label) {
+                return (long long)(pos >> kk) * bound + label; };
+            VectorType<long long> keys(ids.size());
+            thrust::transform(e_pos.begin(), e_pos.end(), e_a.begin(), keys.begin(), key_func);
+            thrust::transform(e_pos.begin(), e_pos.end(), e_b.begin(), keys.begin() + ne, key_func);
+            thrust::transform(q_lo.begin(), q_lo.end(), q_x.begin(), keys.begin() + 2 * ne, key_func);
+            thrust::transform(q_lo.begin(), q_lo.end(), q_y.begin(), keys.begin() + 2 * ne + K, key_func);
+            VectorType<long long> unique_keys(keys);
+            thrust::sort(unique_keys.begin(), unique_keys.end());
+            nc = std::distance(unique_keys.begin(), thrust::unique(unique_keys.begin(), unique_keys.end()));
+            thrust::lower_bound(unique_keys.begin(), unique_keys.begin() + nc, keys.begin(), keys.end(), ids.begin());
+        }
+
+        // Contract the top halves. compute_cc returns the smallest id of each component, which is below nc and serves
+        // as the label in the bottom half (any label that is unique inside the segment does).
+        VectorType<int> cc;
+        {
+            VectorType<int> top_a(ne), top_b(ne);
+            const int kk = k;
+            auto first_ids = thrust::make_zip_iterator(thrust::make_tuple(ids.begin(), ids.begin() + ne));
+            auto first_top = thrust::make_zip_iterator(thrust::make_tuple(top_a.begin(), top_b.begin()));
+            auto last_top = thrust::copy_if(first_ids, first_ids + ne, e_pos.begin(), first_top,
+                [kk] EC_HOST_DEVICE (const int pos) { return ((pos >> (kk - 1)) & 1) == 0; });
+            const int num_top = std::distance(first_top, last_top);
+            top_a.resize(num_top);
+            top_b.resize(num_top);
+            cc = connected_components::compute_cc<VectorType>(nc, top_a, top_b);
+        }
+        const int* cc_ptr = thrust::raw_pointer_cast(cc.data());
+        const int half = 1 << (k - 1);
+
+        // Conflicts whose endpoints did not merge move to the bottom half.
+        {
+            auto first_in = thrust::make_zip_iterator(thrust::make_tuple(
+                q_lo.begin(), q_x.begin(), q_y.begin(), ids.begin() + 2 * ne, ids.begin() + 2 * ne + K));
+            auto first_out = thrust::make_zip_iterator(thrust::make_tuple(q_lo.begin(), q_x.begin(), q_y.begin()));
+            thrust::transform(first_in, first_in + K, first_out,
+                [cc_ptr, half] EC_HOST_DEVICE (const thrust::tuple<int, int, int, int, int>& t) {
+                    const int cx = cc_ptr[thrust::get<3>(t)], cy = cc_ptr[thrust::get<4>(t)];
+                    if (cx == cy)
+                        return thrust::make_tuple(thrust::get<0>(t), thrust::get<1>(t), thrust::get<2>(t));
+                    return thrust::make_tuple(thrust::get<0>(t) + half, cx, cy);
+                });
+        }
+        // Bottom half edges get the labels of the contracted nodes.
+        {
+            auto first_in = thrust::make_zip_iterator(thrust::make_tuple(
+                e_pos.begin(), e_a.begin(), e_b.begin(), ids.begin(), ids.begin() + ne));
+            auto first_out = thrust::make_zip_iterator(thrust::make_tuple(e_a.begin(), e_b.begin()));
+            thrust::transform(first_in, first_in + ne, first_out,
+                [cc_ptr, half] EC_HOST_DEVICE (const thrust::tuple<int, int, int, int, int>& t) {
+                    if ((thrust::get<0>(t) & half) == 0)
+                        return thrust::make_tuple(thrust::get<1>(t), thrust::get<2>(t));
+                    return thrust::make_tuple(cc_ptr[thrust::get<3>(t)], cc_ptr[thrust::get<4>(t)]);
+                });
+        }
+        if (nc > label_bound)
+            label_bound = nc;
+    }
+
+    // q_lo now holds the rank of the bottleneck edge of every conflict. Remove these edges in both directions.
+    thrust::sort(q_lo.begin(), q_lo.end());
+    q_lo.resize(std::distance(q_lo.begin(), thrust::unique(q_lo.begin(), q_lo.end())));
+    const int num_cut = q_lo.size();
+    VectorType<long long> cut_keys(num_cut);
+    {
+        VectorType<int> cut_pos(num_cut);
+        thrust::gather(q_lo.begin(), q_lo.end(), edge_of_rank.begin(), cut_pos.begin());
+        auto first_cut = thrust::make_zip_iterator(thrust::make_tuple(
+            thrust::make_permutation_iterator(mst_row_ids.begin(), cut_pos.begin()),
+            thrust::make_permutation_iterator(mst_col_ids.begin(), cut_pos.begin())));
+        thrust::transform(first_cut, first_cut + num_cut, cut_keys.begin(), undirected_edge_key_func({num_nodes}));
+        thrust::sort(cut_keys.begin(), cut_keys.end());
+    }
+    {
+        auto first_mst = thrust::make_zip_iterator(thrust::make_tuple(mst_row_ids.begin(), mst_col_ids.begin()));
+        VectorType<bool> is_cut(num_directed);
+        thrust::binary_search(cut_keys.begin(), cut_keys.end(),
+            thrust::make_transform_iterator(first_mst, undirected_edge_key_func({num_nodes})),
+            thrust::make_transform_iterator(first_mst + num_directed, undirected_edge_key_func({num_nodes})),
+            is_cut.begin());
+        auto first_all = thrust::make_zip_iterator(thrust::make_tuple(
+            mst_row_ids.begin(), mst_col_ids.begin(), mst_data.begin()));
+        auto last_kept = thrust::remove_if(first_all, first_all + num_directed, is_cut.begin(),
+            [] EC_HOST_DEVICE (const bool cut) { return cut; });
+        const int num_kept = std::distance(first_all, last_kept);
+        assert(num_kept == num_directed - 2 * num_cut);
+        mst_row_ids.resize(num_kept);
+        mst_col_ids.resize(num_kept);
+        mst_data.resize(num_kept);
+    }
+    return num_cut;
+}
+
 } // namespace ec_detail
 
 // Find contraction mapping using BFS frontier approach on MST.
 // Returns (node_mapping, num_remaining_mst_edges).
 // lifted_G: if provided, negative lifted edges are also treated as repulsive seeds.
+// bisect_after: the BFS conflict removal runs at most this many iterations; the conflicts that are still valid then
+// are cut at their bottleneck edges by rank bisection. <= 0: BFS until no conflict is valid. With bisect_after > 0 the
+// BFS also hands over when a frontier would grow beyond 2^24 entries: every conflict carries a whole ring of its
+// tree (about 100 bytes per entry with the sort in filter_cycles), and hundreds of thousands of conflicts in large
+// trees would otherwise outgrow the GPU memory (CREMI blocks with 15M nodes).
 template<template<typename> class VectorType>
 std::tuple<VectorType<int>, int> find_contraction_mapping(
-    const Graph<VectorType>& G, const Graph<VectorType>& lifted_G, bool verbose = true)
+    const Graph<VectorType>& G, const Graph<VectorType>& lifted_G, bool verbose = true, int bisect_after = 20)
 {
     MEASURE_CUMULATIVE_FUNCTION_EXECUTION_TIME;
 
@@ -548,14 +805,28 @@ std::tuple<VectorType<int>, int> find_contraction_mapping(
         row_frontier, col_frontier, num_nodes);
 
     // 6. BFS loop
+    // The offsets and the frontiers depend only on the MST, so they are rebuilt only when edges were removed. A
+    // thresholding that removed nothing is not repeated before the MST changes: its mean would be the same.
+    VectorType<int> mst_offsets = compute_offsets<VectorType>(mst_tails, num_nodes - 1);
+    bool threshold_stable = false;
+    auto refilter = [&]() {
+        mst_offsets = compute_offsets<VectorType>(mst_tails, num_nodes - 1);
+        threshold_stable = false;
+        return ec_detail::filter_by_cc<VectorType>(
+            cc_labels, mst_tails, mst_heads, rep_tails, rep_heads,
+            row_frontier, col_frontier, num_nodes);
+    };
     int itr = 0;
-    while (num_rep_valid > 0 && mst_tails.size() > 0)
+    const size_t frontier_cap = bisect_after > 0 ? size_t(1) << 24 : std::numeric_limits<size_t>::max();
+    while (num_rep_valid > 0 && mst_tails.size() > 0 && (bisect_after <= 0 || itr < bisect_after))
     {
-        if (itr % 5 == 0)
+        if (itr % 5 == 0 && !threshold_stable)
+        {
             if (ec_detail::filter_by_thresholding<VectorType>(mst_tails, mst_heads, mst_costs))
-                num_rep_valid = ec_detail::filter_by_cc<VectorType>(
-                    cc_labels, mst_tails, mst_heads, rep_tails, rep_heads,
-                    row_frontier, col_frontier, num_nodes);
+                num_rep_valid = refilter();
+            else
+                threshold_stable = true;
+        }
 
         if (num_rep_valid == 0 || mst_tails.size() == 0)
             break;
@@ -564,13 +835,12 @@ std::tuple<VectorType<int>, int> find_contraction_mapping(
             std::cout << "Conflicted cycle removal MST, Iteration: " << itr
                       << ", # MST edges " << mst_tails.size()
                       << ", # Repulsive edges  " << num_rep_valid << "\n";
-        ec_detail::expand_frontier<VectorType>(row_frontier, mst_tails, mst_heads, mst_costs, num_nodes);
+        if (!ec_detail::expand_frontier<VectorType>(row_frontier, mst_offsets, mst_heads, mst_costs, frontier_cap))
+            break;
         bool any_removed = ec_detail::filter_cycles<VectorType>(
             row_frontier, col_frontier, mst_tails, mst_heads, mst_costs);
         if (any_removed)
-            num_rep_valid = ec_detail::filter_by_cc<VectorType>(
-                cc_labels, mst_tails, mst_heads, rep_tails, rep_heads,
-                row_frontier, col_frontier, num_nodes);
+            num_rep_valid = refilter();
 
         if (num_rep_valid == 0 || mst_tails.size() == 0)
             break;
@@ -579,15 +849,47 @@ std::tuple<VectorType<int>, int> find_contraction_mapping(
             std::cout << "Conflicted cycle removal MST, Iteration: " << itr
                       << ", # MST edges " << mst_tails.size()
                       << ", # Repulsive edges  " << num_rep_valid << "\n";
-        ec_detail::expand_frontier<VectorType>(col_frontier, mst_tails, mst_heads, mst_costs, num_nodes);
+        if (!ec_detail::expand_frontier<VectorType>(col_frontier, mst_offsets, mst_heads, mst_costs, frontier_cap))
+            break;
         any_removed = ec_detail::filter_cycles<VectorType>(
             row_frontier, col_frontier, mst_tails, mst_heads, mst_costs);
         if (any_removed)
-            num_rep_valid = ec_detail::filter_by_cc<VectorType>(
-                cc_labels, mst_tails, mst_heads, rep_tails, rep_heads,
-                row_frontier, col_frontier, num_nodes);
+            num_rep_valid = refilter();
 
         itr++;
+    }
+
+    // 6b. The BFS was stopped with valid conflicts left: these have long paths, on which the BFS takes one step per
+    // hop and restarts after every removal. Cut them independently of the path length instead.
+    if (num_rep_valid > 0 && mst_tails.size() > 0)
+    {
+        // Frontiers, offsets and the MST input are not needed any more; freeing them keeps the peak memory of the
+        // bisection below the one of the BFS and of the MST computation.
+        row_frontier = ec_detail::frontier<VectorType>();
+        col_frontier = ec_detail::frontier<VectorType>();
+        VectorType<int>().swap(mst_offsets);
+        VectorType<int>().swap(pos_tails);
+        VectorType<int>().swap(pos_heads);
+        VectorType<float>().swap(pos_costs);
+
+        // A long BFS thresholds every 5 iterations while a conflict is valid, i.e. practically up to the fixpoint
+        // of the thresholding. Do the same without the BFS steps in between; like the loop, stop as soon as no
+        // conflict is valid. This terminates: the most expensive edge is never below 0.9 * mean.
+        while (num_rep_valid > 0 && ec_detail::filter_by_thresholding<VectorType>(mst_tails, mst_heads, mst_costs))
+            num_rep_valid = ec_detail::filter_conflicts_by_cc<VectorType>(
+                cc_labels, mst_tails, mst_heads, rep_tails, rep_heads, num_nodes);
+        if (num_rep_valid > 0)
+        {
+            int num_rounds = 0;
+            const int num_cut = ec_detail::cut_bottlenecks_by_bisection<VectorType>(
+                mst_tails, mst_heads, mst_costs, cc_labels, rep_tails, rep_heads, num_nodes, num_rounds);
+            if (verbose)
+                std::cout << "Conflicted cycle removal MST, bisection: " << num_rep_valid << " conflicts, "
+                          << num_cut << " edges cut in " << num_rounds << " rounds\n";
+            cc_labels = connected_components::compute_cc<VectorType>(num_nodes, mst_tails, mst_heads);
+            // rep_tails / rep_heads still hold the conflicts that were valid before the cut
+            assert(ec_detail::count_valid_conflicts<VectorType>(cc_labels, rep_tails, rep_heads) == 0);
+        }
     }
 
     // 7. Return contraction mapping
@@ -610,8 +912,8 @@ std::tuple<VectorType<int>, int> find_contraction_mapping(
 // Explicit instantiation declarations.
 extern template
 std::tuple<thrust::host_vector<int>, int>
-find_contraction_mapping<thrust::host_vector>(const Graph<thrust::host_vector>&, const Graph<thrust::host_vector>&, bool);
+find_contraction_mapping<thrust::host_vector>(const Graph<thrust::host_vector>&, const Graph<thrust::host_vector>&, bool, int);
 
 extern template
 std::tuple<thrust::device_vector<int>, int>
-find_contraction_mapping<thrust::device_vector>(const Graph<thrust::device_vector>&, const Graph<thrust::device_vector>&, bool);
+find_contraction_mapping<thrust::device_vector>(const Graph<thrust::device_vector>&, const Graph<thrust::device_vector>&, bool, int);

@@ -6,4 +6,4 @@
 template
 thrust::host_vector<int> lifted_local_search<thrust::host_vector>(
     const Graph<thrust::host_vector>&, const Graph<thrust::host_vector>&,
-    const thrust::host_vector<int>&, const int, const bool, int*);
+    const thrust::host_vector<int>&, const int, const bool, int*, const bool);

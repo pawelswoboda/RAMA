@@ -3,6 +3,9 @@
 #include "rama_solver.h"
 #include "random_graph.h"
 #include "test.h"
+#include <algorithm>
+#include <chrono>
+#include <type_traits>
 #include <vector>
 #include <set>
 #include <cmath>
@@ -227,9 +230,87 @@ void test_solver_pdhg_primal_cycles()
     }
 }
 
+// The contraction mapping computed through the host interface is the one of the host backend.
+template<template<typename> class VectorType>
+void test_host_contraction_mapping()
+{
+    RandomGraph rg = generate_random_graph(60, 0.15, 7);
+    Graph<VectorType> G(rg.num_nodes,
+                        rg.tails.begin(), rg.tails.end(),
+                        rg.heads.begin(), rg.heads.end(),
+                        rg.costs.begin(), rg.costs.end());
+
+    for (const int bisect_after : {0, 1, 20})
+    {
+        std::vector<int> host_mapping;
+        int host_remaining;
+        std::tie(host_mapping, host_remaining) = host_find_contraction_mapping(
+            rama_solver_detail::to_host_arrays(G), host_graph_arrays(), bisect_after);
+        test(host_mapping.size() == (size_t)rg.num_nodes, "host mapping size should equal num_nodes");
+
+        // Bitwise agreement is only promised on the same backend.
+        if (!std::is_same<VectorType<int>, thrust::host_vector<int>>::value)
+            continue;
+        VectorType<int> mapping;
+        int remaining;
+        std::tie(mapping, remaining) = find_contraction_mapping<VectorType>(G, Graph<VectorType>(), false, bisect_after);
+        test(remaining == host_remaining, "host interface: number of remaining MST edges differs");
+        test(std::equal(host_mapping.begin(), host_mapping.end(), mapping.begin()),
+             "host interface: contraction mapping differs");
+    }
+}
+
+// A contraction loop whose last levels are handed over to the host gives the mapping of the loop that runs through.
+template<template<typename> class VectorType>
+void test_contraction_loop_host_tail(const RandomGraph& rg, const bool with_dual)
+{
+    const bool is_lifted = !rg.lifted_tails.empty();
+    multicut_solver_options opts("PD");
+    opts.verbose = false;
+    const auto run = [&](const bool hand_over) {
+        Graph<VectorType> base_G(rg.num_nodes,
+                                 rg.tails.begin(), rg.tails.end(),
+                                 rg.heads.begin(), rg.heads.end(),
+                                 rg.costs.begin(), rg.costs.end());
+        Graph<VectorType> lifted_G;
+        if (is_lifted)
+            lifted_G = Graph<VectorType>(rg.num_nodes,
+                                         rg.lifted_tails.begin(), rg.lifted_tails.end(),
+                                         rg.lifted_heads.begin(), rg.lifted_heads.end(),
+                                         rg.lifted_costs.begin(), rg.lifted_costs.end());
+        // The size of the input as limit: the hand-over happens after the first contraction.
+        const long long limit = hand_over
+            ? (long long)(base_G.num_directed_edges() + lifted_G.num_directed_edges()) : 0;
+        std::vector<std::vector<int>> timeline;
+        const VectorType<int> mapping = rama_solver_detail::contraction_loop<VectorType>(
+            base_G, lifted_G, opts, with_dual, is_lifted, timeline, std::chrono::steady_clock::now(), nullptr,
+            false, -1, limit);
+        // The loop leaves empty graphs behind when it hands over.
+        test(!hand_over || base_G.num_nodes() == 0, "host tail: the hand-over should happen");
+        return std::vector<int>(mapping.begin(), mapping.end());
+    };
+    const std::vector<int> through = run(false);
+    const std::vector<int> handed_over = run(true);
+    test(through.size() == (size_t)rg.num_nodes && handed_over.size() == through.size(),
+         "host tail: mapping size should equal num_nodes");
+    test(*std::max_element(through.begin(), through.end()) + 1 < rg.num_nodes,
+         "host tail: the loop should contract");
+    // Bitwise agreement is only promised on the same backend.
+    if (std::is_same<VectorType<int>, thrust::host_vector<int>>::value)
+        test(through == handed_over, "host tail: mapping differs from the loop that runs through");
+}
+
 template<template<typename> class VectorType>
 void run_all_rama_solver_tests()
 {
+    test_host_contraction_mapping<VectorType>();
+    std::cout << "test_host_contraction_mapping passed\n";
+
+    for (const bool with_dual : {false, true})
+        for (const unsigned seed : {3u, 11u, 42u})
+            test_contraction_loop_host_tail<VectorType>(generate_random_graph(80, 0.1, seed), with_dual);
+    std::cout << "test_contraction_loop_host_tail passed\n";
+
     test_solver_conflicted_triangle<VectorType>();
     std::cout << "test_solver_conflicted_triangle passed\n";
 

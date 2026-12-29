@@ -18,6 +18,7 @@
 #include <thrust/unique.h>
 #include <thrust/for_each.h>
 #include <thrust/reduce.h>
+#include <thrust/logical.h>
 #include <thrust/scan.h>
 #include <thrust/functional.h>
 #include <thrust/binary_search.h>
@@ -861,6 +862,35 @@ LiftedCutFactors<VectorType> find_lifted_cut_constraints(
                   << result.lifted_edge_idx.size() << " lifted edges\n";
 
     return result;
+}
+
+// Whether find_lifted_cut_constraints can find anything for some threshold tau >= 0: true iff a lifted edge with
+// cost >= 0 has its endpoints in different components of the base edges with cost > 0.
+// For tau >= 0 the search contracts the base edges with cost > -tau, i.e. unions of these components, and its
+// candidates are the lifted edges with cost >= tau whose endpoints are in different contracted components, a
+// subset of the edges tested here. Hence without such an edge the search returns no factor for every tau >= 0,
+// and the cascade over thresholds can be skipped (same result).
+template<template<typename> class VectorType>
+bool lifted_cut_candidates_exist(const Graph<VectorType>& base_G, const Graph<VectorType>& lifted_G)
+{
+    const int num_base_dir = (int)base_G.num_directed_edges();
+    const int num_lifted_dir = (int)lifted_G.num_directed_edges();
+    if (num_lifted_dir == 0 || num_base_dir == 0)
+        return false;
+    auto is_attractive = [] LCC_HOST_DEVICE (const float c) { return c > 0.0f; };
+    const int num_attractive = thrust::count_if(base_G.get_costs().begin(), base_G.get_costs().end(), is_attractive);
+    VectorType<int> attr_t(num_attractive), attr_h(num_attractive);
+    thrust::copy_if(base_G.get_tails().begin(), base_G.get_tails().end(), base_G.get_costs().begin(), attr_t.begin(), is_attractive);
+    thrust::copy_if(base_G.get_heads().begin(), base_G.get_heads().end(), base_G.get_costs().begin(), attr_h.begin(), is_attractive);
+    const VectorType<int> comp = connected_components::compute_cc<VectorType>(base_G.num_nodes(), attr_t, attr_h);
+    const int* comp_ptr = thrust::raw_pointer_cast(comp.data());
+    const int* lt_ptr = lifted_G.get_tails_ptr();
+    const int* lh_ptr = lifted_G.get_heads_ptr();
+    const float* lc_ptr = lifted_G.get_costs_ptr();
+    return thrust::any_of(thrust::make_counting_iterator(0), thrust::make_counting_iterator(num_lifted_dir),
+        [comp_ptr, lt_ptr, lh_ptr, lc_ptr] LCC_HOST_DEVICE (const int e) {
+            return lc_ptr[e] >= 0.0f && comp_ptr[lt_ptr[e]] != comp_ptr[lh_ptr[e]];
+        });
 }
 
 // Explicit instantiation declarations.

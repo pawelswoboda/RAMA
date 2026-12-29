@@ -33,15 +33,7 @@ conflicted_cycles(const Graph<VectorType>& G, int max_cycle_length,
     if (max_cycle_length < 3)
         return {std::move(all_v1), std::move(all_v2), std::move(all_v3)};
 
-    VectorType<float> all_strength;
-
     auto append = [](VectorType<int>& dst, const VectorType<int>& src) {
-        if (src.size() == 0) return;
-        const size_t old = dst.size();
-        dst.resize(old + src.size());
-        thrust::copy(src.begin(), src.end(), dst.begin() + old);
-    };
-    auto append_f = [](VectorType<float>& dst, const VectorType<float>& src) {
         if (src.size() == 0) return;
         const size_t old = dst.size();
         dst.resize(old + src.size());
@@ -61,7 +53,7 @@ conflicted_cycles(const Graph<VectorType>& G, int max_cycle_length,
     if (neg_thresh >= 0 || pos_thresh <= 0)
         return {std::move(all_v1), std::move(all_v2), std::move(all_v3)};
 
-    // Extract repulsive edges (single orientation: tail < head) with costs.
+    // Extract repulsive edges (single orientation: tail < head).
     const int num_directed = G.num_directed_edges();
     const int* tails_ptr = G.get_tails_ptr();
     const int* heads_ptr = G.get_heads_ptr();
@@ -80,14 +72,13 @@ conflicted_cycles(const Graph<VectorType>& G, int max_cycle_length,
 
     VectorType<int> rep_tails(num_rep);
     VectorType<int> rep_heads(num_rep);
-    VectorType<float> rep_costs(num_rep);
 
     auto src_first = thrust::make_zip_iterator(
-        thrust::make_tuple(G.get_tails().begin(), G.get_heads().begin(), G.get_costs().begin()));
+        thrust::make_tuple(G.get_tails().begin(), G.get_heads().begin()));
     auto src_last = thrust::make_zip_iterator(
-        thrust::make_tuple(G.get_tails().end(), G.get_heads().end(), G.get_costs().end()));
+        thrust::make_tuple(G.get_tails().end(), G.get_heads().end()));
     auto dst_first = thrust::make_zip_iterator(
-        thrust::make_tuple(rep_tails.begin(), rep_heads.begin(), rep_costs.begin()));
+        thrust::make_tuple(rep_tails.begin(), rep_heads.begin()));
 
     thrust::copy_if(
         src_first, src_last,
@@ -105,47 +96,41 @@ conflicted_cycles(const Graph<VectorType>& G, int max_cycle_length,
 
     VectorType<int> pos_offsets = pos_graph.compute_node_offsets();
     const VectorType<int>& pos_heads = pos_graph.get_heads();
-    const VectorType<float>& pos_costs = pos_graph.get_costs();
 
     if (verbose)
         std::cout << num_rep << " repulsive edges, " << pos_graph.num_edges() << " positive edges\n";
 
     // Find triangles from 3-cycles.
     {
-        auto [v1, v2, v3, str] = find_triangles<VectorType>(
-            rep_tails, rep_heads, pos_offsets, pos_heads, pos_costs, rep_costs,
-            remaining_raw());
+        auto [v1, v2, v3] = find_triangles<VectorType>(
+            rep_tails, rep_heads, pos_offsets, pos_heads, remaining_raw());
         if (verbose)
             std::cout << "3-cycles: found " << v1.size() << " triangles\n";
         append(all_v1, v1); append(all_v2, v2); append(all_v3, v3);
-        append_f(all_strength, str);
     }
 
     // Find triangles from 4-cycles.
     if (max_cycle_length >= 4)
     {
-        auto [v1, v2, v3, str] = find_quadrangles<VectorType>(
-            rep_tails, rep_heads, pos_offsets, pos_heads, pos_costs, rep_costs,
-            remaining_raw());
+        auto [v1, v2, v3] = find_quadrangles<VectorType>(
+            rep_tails, rep_heads, pos_offsets, pos_heads, remaining_raw());
         if (verbose)
             std::cout << "4-cycles: found " << v1.size() << " triangles\n";
         append(all_v1, v1); append(all_v2, v2); append(all_v3, v3);
-        append_f(all_strength, str);
     }
 
     // Find triangles from 5-cycles.
     if (max_cycle_length >= 5)
     {
-        auto [v1, v2, v3, str] = find_pentagons<VectorType>(
-            rep_tails, rep_heads, pos_offsets, pos_heads, pos_costs, rep_costs,
-            remaining_raw());
+        auto [v1, v2, v3] = find_pentagons<VectorType>(
+            rep_tails, rep_heads, pos_offsets, pos_heads, remaining_raw());
         if (verbose)
             std::cout << "5-cycles: found " << v1.size() << " triangles\n";
         append(all_v1, v1); append(all_v2, v2); append(all_v3, v3);
-        append_f(all_strength, str);
     }
 
-    deduplicate_triangles<VectorType>(all_v1, all_v2, all_v3, all_strength);
+    // all nodes of the triangles have a row in the positive graph
+    deduplicate_triangles<VectorType>(all_v1, all_v2, all_v3, (long long)pos_offsets.size() - 1);
     if (verbose)
         std::cout << "After dedup: " << all_v1.size() << " triangles\n";
 

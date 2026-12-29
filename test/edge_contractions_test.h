@@ -109,10 +109,12 @@ void test_all_positive()
     test(mst_size > 0, "MST should have edges remaining");
 }
 
+// bisect_after < 0: single-argument overload (default), otherwise the BFS stops after bisect_after iterations
+// (0 = never) and the bisection cuts the remaining conflicts.
 template<template<typename> class VectorType>
-void test_random_graph()
+void check_random_graph(const int num_nodes, const double edge_prob, const unsigned seed, const int bisect_after)
 {
-    RandomGraph rg = generate_random_graph(30, 0.3, 42);
+    RandomGraph rg = generate_random_graph(num_nodes, edge_prob, seed);
     if (rg.tails.empty())
         return; // degenerate graph
 
@@ -123,7 +125,10 @@ void test_random_graph()
 
     VectorType<int> mapping;
     int mst_size;
-    std::tie(mapping, mst_size) = find_contraction_mapping<VectorType>(G, false);
+    if (bisect_after < 0)
+        std::tie(mapping, mst_size) = find_contraction_mapping<VectorType>(G, false);
+    else
+        std::tie(mapping, mst_size) = find_contraction_mapping<VectorType>(G, Graph<VectorType>(), false, bisect_after);
 
     if (mapping.size() == 0)
         return; // no positive edges
@@ -187,6 +192,62 @@ void test_random_graph()
             test(label_to_root[m[i]] == root,
                  "nodes in same component should be connected by positive edges");
     }
+}
+
+template<template<typename> class VectorType>
+void test_random_graph()
+{
+    check_random_graph<VectorType>(30, 0.3, 42, -1);
+}
+
+// The invariants of the mapping must hold wherever the BFS stops.
+template<template<typename> class VectorType>
+void test_random_graphs_bisection()
+{
+    for (const int n : {30, 100, 300})
+        for (const double p : {0.02, 0.05, 0.3})
+            for (unsigned seed = 0; seed < 3; ++seed)
+                for (const int bisect_after : {0, 1, 2, 20})
+                    check_random_graph<VectorType>(n, p, 100 * seed + n, bisect_after);
+}
+
+template<template<typename> class VectorType>
+void test_bisection_on_long_path()
+{
+    // Path 0 - 1 - ... - 63 with cost 10, except (20,21) with 9.5 and (40,41) with 9.6, and the repulsive edges
+    // (0,63) and (30,63). No edge is below the threshold of 0.9 * mean, and no two frontiers meet in the first
+    // iteration, so with bisect_after = 1 the bisection cuts the cheapest edge on the path of each conflict:
+    // (20,21) for (0,63) and (40,41) for (30,63).
+    const int n = 64;
+    std::vector<int> tails, heads;
+    std::vector<float> costs;
+    for (int i = 0; i + 1 < n; ++i)
+    {
+        tails.push_back(i);
+        heads.push_back(i + 1);
+        costs.push_back(i == 20 ? 9.5f : (i == 40 ? 9.6f : 10.0f));
+    }
+    tails.push_back(0);  heads.push_back(63); costs.push_back(-1.0f);
+    tails.push_back(30); heads.push_back(63); costs.push_back(-1.0f);
+
+    Graph<VectorType> G(tails.begin(), tails.end(), heads.begin(), heads.end(), costs.begin(), costs.end());
+
+    VectorType<int> mapping;
+    int mst_size;
+    std::tie(mapping, mst_size) = find_contraction_mapping<VectorType>(G, Graph<VectorType>(), false, 1);
+    std::vector<int> m(n);
+    thrust::copy(mapping.begin(), mapping.end(), m.begin());
+
+    test(mst_size == 2 * (n - 3), "two path edges should be cut");
+    for (int i = 0; i + 1 < n; ++i)
+        test((m[i] != m[i + 1]) == (i == 20 || i == 40), "the path should be cut exactly at the two bottleneck edges");
+
+    // Without a bound the BFS meets on the short conflict first; cutting (40,41) also resolves (0,63).
+    std::tie(mapping, mst_size) = find_contraction_mapping<VectorType>(G, Graph<VectorType>(), false, 0);
+    thrust::copy(mapping.begin(), mapping.end(), m.begin());
+    test(mst_size == 2 * (n - 2), "one path edge should be cut");
+    for (int i = 0; i + 1 < n; ++i)
+        test((m[i] != m[i + 1]) == (i == 40), "the path should be cut exactly at (40,41)");
 }
 
 template<template<typename> class VectorType>
@@ -288,6 +349,12 @@ void run_all_edge_contractions_tests()
 
     test_random_graph<VectorType>();
     std::cout << "test_random_graph passed\n";
+
+    test_random_graphs_bisection<VectorType>();
+    std::cout << "test_random_graphs_bisection passed\n";
+
+    test_bisection_on_long_path<VectorType>();
+    std::cout << "test_bisection_on_long_path passed\n";
 
     test_negative_lifted_edge_prevents_merge<VectorType>();
     std::cout << "test_negative_lifted_edge_prevents_merge passed\n";

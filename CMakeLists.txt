@@ -6,6 +6,9 @@ if(WITH_CUDA)
     project(RAMA LANGUAGES CXX CUDA)
     set(CMAKE_CUDA_FLAGS "${CMAKE_CUDA_FLAGS} -use_fast_math --extended-lambda")
     set(CMAKE_CUDA_ARCHITECTURES native)
+    # One device-linked GPU module per binary instead of one per source file: CUDA loads modules lazily, and loading
+    # many of them fell inside the timed solve (30-40 ms per run).
+    set(CMAKE_CUDA_SEPARABLE_COMPILATION ON)
 else()
     project(RAMA LANGUAGES CXX)
 endif()

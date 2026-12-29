@@ -405,6 +405,35 @@ void test_contract_all_to_one()
 }
 
 template<template<typename> class VectorType>
+void test_from_sorted_forward_keys()
+{
+    // One orientation per edge as packed keys (tail << 32 | head), sorted, with a self-loop.
+    std::vector<int> tails = {0, 0, 1, 2, 2};
+    std::vector<int> heads = {2, 3, 2, 2, 3};
+    std::vector<float> costs = {1.0f, -2.0f, 3.0f, 4.0f, 5.0f};
+    VectorType<long long> keys(tails.size());
+    for (size_t e = 0; e < tails.size(); ++e)
+        keys[e] = ((long long)tails[e] << 32) | (long long)heads[e];
+    VectorType<float> key_costs(costs.begin(), costs.end());
+
+    Graph<VectorType> G = Graph<VectorType>::from_sorted_forward_keys(4, std::move(keys), std::move(key_costs));
+
+    // Same graph through the generic constructor, which adds the reverse edges itself.
+    Graph<VectorType> G_ref(4, tails.begin(), tails.end(), heads.begin(), heads.end(), costs.begin(), costs.end());
+
+    test(G.num_nodes() == 4, "from_sorted_forward_keys: num_nodes");
+    // 4 edges in both directions and the self-loop once
+    test(G.num_directed_edges() == 9, "from_sorted_forward_keys: num_directed_edges");
+    test(G.num_directed_edges() == G_ref.num_directed_edges(), "from_sorted_forward_keys: same size as constructor");
+    for (size_t e = 0; e < G.num_directed_edges(); ++e)
+    {
+        test(G.get_tails()[e] == G_ref.get_tails()[e], "from_sorted_forward_keys: tails");
+        test(G.get_heads()[e] == G_ref.get_heads()[e], "from_sorted_forward_keys: heads");
+        test(G.get_costs()[e] == G_ref.get_costs()[e], "from_sorted_forward_keys: costs");
+    }
+}
+
+template<template<typename> class VectorType>
 void run_all_graph_tests()
 {
     test_is_single_orientation<VectorType>();
@@ -423,4 +452,6 @@ void run_all_graph_tests()
     std::cout << "test_contract passed\n";
     test_contract_all_to_one<VectorType>();
     std::cout << "test_contract_all_to_one passed\n";
+    test_from_sorted_forward_keys<VectorType>();
+    std::cout << "test_from_sorted_forward_keys passed\n";
 }

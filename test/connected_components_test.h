@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <numeric>
 #include <functional>
+#include <random>
 #include <thrust/device_vector.h>
 #include <thrust/host_vector.h>
 #include <thrust/copy.h>
@@ -209,6 +210,40 @@ void test_random_graphs() {
     std::cout << " passed" << std::endl;
 }
 
+// Test 7: Long chains with shuffled node ids: many hooking rounds and pointer jumping passes, and the label of a
+// component must be its smallest node id.
+template<template<typename> class VectorType>
+void test_long_shuffled_chains() {
+    std::cout << "  test_long_shuffled_chains..." << std::flush;
+    const int n = 5000, num_chains = 7;
+    std::vector<int> perm(n);
+    std::iota(perm.begin(), perm.end(), 0);
+    std::mt19937 rng(17);
+    std::shuffle(perm.begin(), perm.end(), rng);
+
+    // chain c holds the positions congruent to c
+    std::vector<int> t1, h1, expected(n, n);
+    for (int i = 0; i + num_chains < n; ++i) {
+        t1.push_back(perm[i]);
+        h1.push_back(perm[i + num_chains]);
+    }
+    std::vector<int> smallest(num_chains, n);
+    for (int i = 0; i < n; ++i)
+        smallest[i % num_chains] = std::min(smallest[i % num_chains], perm[i]);
+    for (int i = 0; i < n; ++i)
+        expected[perm[i]] = smallest[i % num_chains];
+
+    std::vector<int> t, h;
+    symmetrize(t1, h1, t, h);
+    VectorType<int> tails(t.begin(), t.end());
+    VectorType<int> heads(h.begin(), h.end());
+
+    auto result = connected_components::compute_cc<VectorType>(n, tails, heads);
+    auto labels = to_std<int, VectorType>(result);
+    test(labels == expected, "labels should be the smallest node id of every chain");
+    std::cout << " passed" << std::endl;
+}
+
 template<template<typename> class VectorType>
 void run_all_connected_components_tests() {
     std::cout << "Running connected components tests..." << std::endl;
@@ -218,5 +253,6 @@ void run_all_connected_components_tests() {
     test_empty_graph<VectorType>();
     test_chain<VectorType>();
     test_random_graphs<VectorType>();
+    test_long_shuffled_chains<VectorType>();
     std::cout << "All connected components tests passed." << std::endl;
 }
