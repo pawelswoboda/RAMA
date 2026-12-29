@@ -142,3 +142,29 @@ Summary:
 - Meshes: as fast as GAEC and KLj and 1.4% better than KLj; 295 of the 380 meshes end with the same energy (132 of them with energy 0).
 - Small plain multicut instances (knott-3d, image segmentation, modularity clustering, up to 30,000 edges): KLj on one CPU core is on par with LMAMA in energy and faster, since the fixed GPU overhead dominates.
 - RAMA is 1.3 to 2.7 times faster than LMAMA, but worse by 0.35% to 6.8% and on 187 of the 189 instances, with weaker lower bounds.
+
+## Faster solver and hybrid execution
+
+Changes: mostly engineering (fused PDHG kernels, radix instead of merge sorts, ...) plus a faster conflict removal in the contraction. "Hybrid" runs very small graphs (late contraction levels, tiny instances) on one CPU core, because there GPU launch latency dominates.
+
+Each entry: time / energy. Bold: best time and best (lowest) energy of each row, judged separately.
+
+| Dataset | LMAMA, GPU only | LMAMA, hybrid | RAMA | GAEC | GAEC+KLj |
+|---|---|---|---|---|---|
+| knott-3d (24) | 117 ms / **−36,770.1** | 90 ms / **−36,770.1** | 267 ms / −36,639.8 | **64 ms** / −36,667.2 | 1,765 ms / −36,746.7 |
+| image segmentation (100) | 60 ms / **−2,959.85** | 30 ms / **−2,959.85** | 57 ms / −2,932.35 | **4.5 ms** / −2,954.40 | 13.8 ms / −2,959.07 |
+| modularity clustering (6) | 33 ms / −0.4868 | 25 ms / −0.4868 | 28 ms / −0.4540 | **4.0 ms** / −0.4568 | 4.2 ms / **−0.4902** |
+| Cityscapes (59) | 923 ms / **−1,879,860** | 898 ms / **−1,879,860** | **892 ms** / −1,842,790 | 19,981 ms / −1,826,730 | > 1 h (0 of 8 tried) |
+| BSDS lifted (200) | 556 ms / **−28,411.6** | **506 ms** / **−28,411.6** | – | 2,624 ms / −13,074.9 | 87,160 ms / −27,415.8 |
+| meshes lifted (380) | 157 ms / **−9,316.59** | **144 ms** / **−9,316.59** | – | 967 ms / −8,508.29 | 1,201 ms / −9,186.82 |
+| CREMI 1M nodes (3) | ≈ hybrid | **2,811 ms** / **−1,557,269** | – | 9,714 ms / −1,541,558 | > 1 h |
+| CREMI 5M nodes (3) | ≈ hybrid | **9,547 ms** / **−7,491,453** | – | 49,330 ms / −7,420,921 | > 1 h |
+| CREMI 15M nodes, B_l + C_l | ≈ hybrid | **23.2 s** / **−22,552,548** | – | 150.8 s / −22,403,649 | > 1 h |
+| CREMI 15M nodes, A_l | ≈ hybrid | **30.8 s** / **−17,057,385** | – | 156.0 s / −16,899,888 | > 1 h |
+
+- Time: mean solve time per instance, without reading the input. LMAMA and RAMA (branch `master`, preset PD) back to back per instance on one RTX 5090; GAEC and GAEC+KLj (andres graph library) on one core of the AMD EPYC 8224P of the same machine.
+- Energy: mean objective per instance, lower is better. RAMA writes no labels; its energy is the one it reports.
+- GPU only: `--host-small-edges 0 --host-tail-edges 0`. Hybrid: the defaults (the contraction mapping and the merge loop of graphs with fewer than 20,000 directed edges, and all levels once base and lifted graph have fewer than 5,000, run on one CPU core).
+- Against commit `230bebd`, the changes that keep the result give byte-identical labels on all 775 instances; GPU only and hybrid change the energy by less than 0.005%. The plain sets, BSDS and the meshes were measured with the experiment build of these changes, which gives the same labels as this code.
+- CREMI: this code with default options; GPU only and hybrid differ by less than 0.1% in time on these sizes. The 15M row is the mean of B_l and C_l; A_l did not fit into the 32 GB of the GPU with `230bebd`.
+- "> 1 h": the timeout.
