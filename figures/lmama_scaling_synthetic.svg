@@ -1,0 +1,165 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="814" height="666" font-family="Helvetica, Arial, sans-serif"><rect width="100%" height="100%" fill="#ffffff"/>
+<circle cx="68.0" cy="18.0" r="4.5" fill="#2a78d6" stroke="#2a78d6" stroke-width="1.6"/>
+<text x="78" y="22" font-size="12" fill="#1f1f1e">LMAMA (ours)</text>
+<rect x="213.9" y="13.9" width="8.1" height="8.1" fill="#eb6834" stroke="#eb6834" stroke-width="1.6"/>
+<text x="228" y="22" font-size="12" fill="#1f1f1e">GAEC</text>
+<polygon points="368.0,12.8 362.8,22.1 373.2,22.1" fill="#1baf7a" stroke="#1baf7a" stroke-width="1.6"/>
+<text x="378" y="22" font-size="12" fill="#1f1f1e">GAEC+KLj</text>
+<text x="68" y="40" font-size="11" fill="#6b6a66">Lifted synthetic instances, noise sigma 1.25, mean over 3 seeds per size. Open triangle: GAEC+KLj stopped at the 1 h limit; larger sizes not run.</text>
+<line x1="58" y1="287.3" x2="388" y2="287.3" stroke="#e4e3df" stroke-width="1"/>
+<text x="52" y="291.3" text-anchor="end" font-size="11" fill="#6b6a66">0.1</text>
+<line x1="58" y1="243.9" x2="388" y2="243.9" stroke="#e4e3df" stroke-width="1"/>
+<text x="52" y="247.9" text-anchor="end" font-size="11" fill="#6b6a66">1</text>
+<line x1="58" y1="200.5" x2="388" y2="200.5" stroke="#e4e3df" stroke-width="1"/>
+<text x="52" y="204.5" text-anchor="end" font-size="11" fill="#6b6a66">10</text>
+<line x1="58" y1="157.2" x2="388" y2="157.2" stroke="#e4e3df" stroke-width="1"/>
+<text x="52" y="161.2" text-anchor="end" font-size="11" fill="#6b6a66">100</text>
+<line x1="58" y1="113.8" x2="388" y2="113.8" stroke="#e4e3df" stroke-width="1"/>
+<text x="52" y="117.8" text-anchor="end" font-size="11" fill="#6b6a66">1000</text>
+<line x1="82.0" y1="80" x2="82.0" y2="310" stroke="#e4e3df" stroke-width="1"/>
+<text x="82.0" y="326" text-anchor="middle" font-size="11" fill="#6b6a66">1e5</text>
+<line x1="190.3" y1="80" x2="190.3" y2="310" stroke="#e4e3df" stroke-width="1"/>
+<text x="190.3" y="326" text-anchor="middle" font-size="11" fill="#6b6a66">1e6</text>
+<line x1="298.7" y1="80" x2="298.7" y2="310" stroke="#e4e3df" stroke-width="1"/>
+<text x="298.7" y="326" text-anchor="middle" font-size="11" fill="#6b6a66">1e7</text>
+<rect x="58" y="80" width="330" height="230" fill="none" stroke="#6b6a66" stroke-width="1"/>
+<text x="58" y="68" font-size="13" font-weight="600" fill="#1f1f1e">(a) 2D grid: time</text>
+<text x="223.0" y="344" text-anchor="middle" font-size="11" fill="#6b6a66">edges (base + lifted)</text>
+<text x="14" y="195.0" text-anchor="middle" font-size="11" fill="#6b6a66" transform="rotate(-90 14 195.0)">time [s] (lower = better)</text>
+<line x1="58" y1="89.6" x2="388" y2="89.6" stroke="#6b6a66" stroke-dasharray="4 3"/>
+<text x="62" y="85.6" font-size="10" fill="#6b6a66">1 h limit</text>
+<polyline points="90.6,243.8 157.9,223.0 224.2,207.9 289.9,191.1 355.4,167.4" fill="none" stroke="#2a78d6" stroke-width="2"/>
+<circle cx="90.6" cy="243.8" r="4.5" fill="#2a78d6" stroke="#2a78d6" stroke-width="1.6"/>
+<circle cx="157.9" cy="223.0" r="4.5" fill="#2a78d6" stroke="#2a78d6" stroke-width="1.6"/>
+<circle cx="224.2" cy="207.9" r="4.5" fill="#2a78d6" stroke="#2a78d6" stroke-width="1.6"/>
+<circle cx="289.9" cy="191.1" r="4.5" fill="#2a78d6" stroke="#2a78d6" stroke-width="1.6"/>
+<circle cx="355.4" cy="167.4" r="4.5" fill="#2a78d6" stroke="#2a78d6" stroke-width="1.6"/>
+<polyline points="90.6,277.0 157.9,243.4 224.2,213.5 289.9,186.3 355.4,159.3" fill="none" stroke="#eb6834" stroke-width="2"/>
+<rect x="86.6" y="272.9" width="8.1" height="8.1" fill="#eb6834" stroke="#eb6834" stroke-width="1.6"/>
+<rect x="153.9" y="239.3" width="8.1" height="8.1" fill="#eb6834" stroke="#eb6834" stroke-width="1.6"/>
+<rect x="220.1" y="209.5" width="8.1" height="8.1" fill="#eb6834" stroke="#eb6834" stroke-width="1.6"/>
+<rect x="285.9" y="182.3" width="8.1" height="8.1" fill="#eb6834" stroke="#eb6834" stroke-width="1.6"/>
+<rect x="351.3" y="155.2" width="8.1" height="8.1" fill="#eb6834" stroke="#eb6834" stroke-width="1.6"/>
+<polyline points="90.6,246.3 157.9,202.5 224.2,135.9" fill="none" stroke="#1baf7a" stroke-width="2"/>
+<polygon points="90.6,241.2 85.4,250.5 95.8,250.5" fill="#1baf7a" stroke="#1baf7a" stroke-width="1.6"/>
+<polygon points="157.9,197.3 152.8,206.6 163.1,206.6" fill="#1baf7a" stroke="#1baf7a" stroke-width="1.6"/>
+<polygon points="224.2,130.7 219.0,140.0 229.4,140.0" fill="#1baf7a" stroke="#1baf7a" stroke-width="1.6"/>
+<polygon points="289.9,84.5 284.7,93.8 295.1,93.8" fill="#ffffff" stroke="#1baf7a" stroke-width="1.6"/>
+<text x="90.6" y="304" text-anchor="middle" font-size="10" fill="#6b6a66">128²</text>
+<text x="157.9" y="304" text-anchor="middle" font-size="10" fill="#6b6a66">256²</text>
+<text x="224.2" y="304" text-anchor="middle" font-size="10" fill="#6b6a66">512²</text>
+<text x="289.9" y="304" text-anchor="middle" font-size="10" fill="#6b6a66">1024²</text>
+<text x="355.4" y="304" text-anchor="middle" font-size="10" fill="#6b6a66">2048²</text>
+<line x1="58" y1="603.0" x2="388" y2="603.0" stroke="#e4e3df" stroke-width="1"/>
+<text x="52" y="607.0" text-anchor="end" font-size="11" fill="#6b6a66">0</text>
+<line x1="58" y1="543.3" x2="388" y2="543.3" stroke="#e4e3df" stroke-width="1"/>
+<text x="52" y="547.3" text-anchor="end" font-size="11" fill="#6b6a66">0.5</text>
+<line x1="58" y1="483.5" x2="388" y2="483.5" stroke="#e4e3df" stroke-width="1"/>
+<text x="52" y="487.5" text-anchor="end" font-size="11" fill="#6b6a66">1</text>
+<line x1="58" y1="423.7" x2="388" y2="423.7" stroke="#e4e3df" stroke-width="1"/>
+<text x="52" y="427.7" text-anchor="end" font-size="11" fill="#6b6a66">1.5</text>
+<line x1="82.0" y1="384" x2="82.0" y2="614" stroke="#e4e3df" stroke-width="1"/>
+<text x="82.0" y="630" text-anchor="middle" font-size="11" fill="#6b6a66">1e5</text>
+<line x1="190.3" y1="384" x2="190.3" y2="614" stroke="#e4e3df" stroke-width="1"/>
+<text x="190.3" y="630" text-anchor="middle" font-size="11" fill="#6b6a66">1e6</text>
+<line x1="298.7" y1="384" x2="298.7" y2="614" stroke="#e4e3df" stroke-width="1"/>
+<text x="298.7" y="630" text-anchor="middle" font-size="11" fill="#6b6a66">1e7</text>
+<rect x="58" y="384" width="330" height="230" fill="none" stroke="#6b6a66" stroke-width="1"/>
+<text x="58" y="372" font-size="13" font-weight="600" fill="#1f1f1e">(c) 2D grid: energy vs LMAMA</text>
+<text x="223.0" y="648" text-anchor="middle" font-size="11" fill="#6b6a66">edges (base + lifted)</text>
+<text x="14" y="499.0" text-anchor="middle" font-size="11" fill="#6b6a66" transform="rotate(-90 14 499.0)">energy vs LMAMA [%] (lower = better)</text>
+<polyline points="90.6,603.0 157.9,603.0 224.2,603.0 289.9,603.0 355.4,603.0" fill="none" stroke="#2a78d6" stroke-width="2"/>
+<circle cx="90.6" cy="603.0" r="4.5" fill="#2a78d6" stroke="#2a78d6" stroke-width="1.6"/>
+<circle cx="157.9" cy="603.0" r="4.5" fill="#2a78d6" stroke="#2a78d6" stroke-width="1.6"/>
+<circle cx="224.2" cy="603.0" r="4.5" fill="#2a78d6" stroke="#2a78d6" stroke-width="1.6"/>
+<circle cx="289.9" cy="603.0" r="4.5" fill="#2a78d6" stroke="#2a78d6" stroke-width="1.6"/>
+<circle cx="355.4" cy="603.0" r="4.5" fill="#2a78d6" stroke="#2a78d6" stroke-width="1.6"/>
+<polygon points="90.6,536.0 157.9,537.0 224.2,532.4 289.9,539.6 355.4,532.9 355.4,531.3 289.9,530.2 224.2,514.1 157.9,476.3 90.6,403.9" fill="#eb6834" fill-opacity="0.12" stroke="none"/>
+<polyline points="90.6,487.0 157.9,512.7 224.2,521.8 289.9,536.0 355.4,532.1" fill="none" stroke="#eb6834" stroke-width="2"/>
+<rect x="86.6" y="482.9" width="8.1" height="8.1" fill="#eb6834" stroke="#eb6834" stroke-width="1.6"/>
+<rect x="153.9" y="508.6" width="8.1" height="8.1" fill="#eb6834" stroke="#eb6834" stroke-width="1.6"/>
+<rect x="220.1" y="517.8" width="8.1" height="8.1" fill="#eb6834" stroke="#eb6834" stroke-width="1.6"/>
+<rect x="285.9" y="532.0" width="8.1" height="8.1" fill="#eb6834" stroke="#eb6834" stroke-width="1.6"/>
+<rect x="351.3" y="528.1" width="8.1" height="8.1" fill="#eb6834" stroke="#eb6834" stroke-width="1.6"/>
+<polygon points="90.6,589.1 157.9,600.7 224.2,593.9 224.2,576.3 157.9,537.0 90.6,581.8" fill="#1baf7a" fill-opacity="0.12" stroke="none"/>
+<polyline points="90.6,584.8 157.9,576.3 224.2,585.9" fill="none" stroke="#1baf7a" stroke-width="2"/>
+<polygon points="90.6,579.6 85.4,588.9 95.8,588.9" fill="#1baf7a" stroke="#1baf7a" stroke-width="1.6"/>
+<polygon points="157.9,571.1 152.8,580.4 163.1,580.4" fill="#1baf7a" stroke="#1baf7a" stroke-width="1.6"/>
+<polygon points="224.2,580.7 219.0,590.0 229.4,590.0" fill="#1baf7a" stroke="#1baf7a" stroke-width="1.6"/>
+<line x1="460" y1="287.3" x2="790" y2="287.3" stroke="#e4e3df" stroke-width="1"/>
+<text x="454" y="291.3" text-anchor="end" font-size="11" fill="#6b6a66">0.1</text>
+<line x1="460" y1="243.9" x2="790" y2="243.9" stroke="#e4e3df" stroke-width="1"/>
+<text x="454" y="247.9" text-anchor="end" font-size="11" fill="#6b6a66">1</text>
+<line x1="460" y1="200.5" x2="790" y2="200.5" stroke="#e4e3df" stroke-width="1"/>
+<text x="454" y="204.5" text-anchor="end" font-size="11" fill="#6b6a66">10</text>
+<line x1="460" y1="157.2" x2="790" y2="157.2" stroke="#e4e3df" stroke-width="1"/>
+<text x="454" y="161.2" text-anchor="end" font-size="11" fill="#6b6a66">100</text>
+<line x1="460" y1="113.8" x2="790" y2="113.8" stroke="#e4e3df" stroke-width="1"/>
+<text x="454" y="117.8" text-anchor="end" font-size="11" fill="#6b6a66">1000</text>
+<line x1="532.4" y1="80" x2="532.4" y2="310" stroke="#e4e3df" stroke-width="1"/>
+<text x="532.4" y="326" text-anchor="middle" font-size="11" fill="#6b6a66">1e6</text>
+<line x1="663.7" y1="80" x2="663.7" y2="310" stroke="#e4e3df" stroke-width="1"/>
+<text x="663.7" y="326" text-anchor="middle" font-size="11" fill="#6b6a66">1e7</text>
+<rect x="460" y="80" width="330" height="230" fill="none" stroke="#6b6a66" stroke-width="1"/>
+<text x="460" y="68" font-size="13" font-weight="600" fill="#1f1f1e">(b) 3D grid: time</text>
+<text x="625.0" y="344" text-anchor="middle" font-size="11" fill="#6b6a66">edges (base + lifted)</text>
+<text x="416" y="195.0" text-anchor="middle" font-size="11" fill="#6b6a66" transform="rotate(-90 416 195.0)">time [s] (lower = better)</text>
+<line x1="460" y1="89.6" x2="790" y2="89.6" stroke="#6b6a66" stroke-dasharray="4 3"/>
+<text x="464" y="85.6" font-size="10" fill="#6b6a66">1 h limit</text>
+<polyline points="499.5,236.3 587.3,211.4 660.3,197.6 711.3,183.6 750.5,174.7" fill="none" stroke="#2a78d6" stroke-width="2"/>
+<circle cx="499.5" cy="236.3" r="4.5" fill="#2a78d6" stroke="#2a78d6" stroke-width="1.6"/>
+<circle cx="587.3" cy="211.4" r="4.5" fill="#2a78d6" stroke="#2a78d6" stroke-width="1.6"/>
+<circle cx="660.3" cy="197.6" r="4.5" fill="#2a78d6" stroke="#2a78d6" stroke-width="1.6"/>
+<circle cx="711.3" cy="183.6" r="4.5" fill="#2a78d6" stroke="#2a78d6" stroke-width="1.6"/>
+<circle cx="750.5" cy="174.7" r="4.5" fill="#2a78d6" stroke="#2a78d6" stroke-width="1.6"/>
+<polyline points="499.5,240.6 587.3,206.4 660.3,178.9 711.3,161.6 750.5,147.7" fill="none" stroke="#eb6834" stroke-width="2"/>
+<rect x="495.5" y="236.5" width="8.1" height="8.1" fill="#eb6834" stroke="#eb6834" stroke-width="1.6"/>
+<rect x="583.2" y="202.3" width="8.1" height="8.1" fill="#eb6834" stroke="#eb6834" stroke-width="1.6"/>
+<rect x="656.3" y="174.9" width="8.1" height="8.1" fill="#eb6834" stroke="#eb6834" stroke-width="1.6"/>
+<rect x="707.2" y="157.5" width="8.1" height="8.1" fill="#eb6834" stroke="#eb6834" stroke-width="1.6"/>
+<rect x="746.4" y="143.6" width="8.1" height="8.1" fill="#eb6834" stroke="#eb6834" stroke-width="1.6"/>
+<polyline points="499.5,161.3 587.3,94.4" fill="none" stroke="#1baf7a" stroke-width="2"/>
+<polygon points="499.5,156.1 494.3,165.4 504.7,165.4" fill="#1baf7a" stroke="#1baf7a" stroke-width="1.6"/>
+<polygon points="587.3,89.2 582.1,98.5 592.4,98.5" fill="#1baf7a" stroke="#1baf7a" stroke-width="1.6"/>
+<polygon points="660.3,84.5 655.1,93.8 665.5,93.8" fill="#ffffff" stroke="#1baf7a" stroke-width="1.6"/>
+<text x="499.5" y="304" text-anchor="middle" font-size="10" fill="#6b6a66">40³</text>
+<text x="587.3" y="304" text-anchor="middle" font-size="10" fill="#6b6a66">64³</text>
+<text x="660.3" y="304" text-anchor="middle" font-size="10" fill="#6b6a66">96³</text>
+<text x="711.3" y="304" text-anchor="middle" font-size="10" fill="#6b6a66">128³</text>
+<text x="750.5" y="304" text-anchor="middle" font-size="10" fill="#6b6a66">160³</text>
+<line x1="460" y1="603.0" x2="790" y2="603.0" stroke="#e4e3df" stroke-width="1"/>
+<text x="454" y="607.0" text-anchor="end" font-size="11" fill="#6b6a66">0</text>
+<line x1="460" y1="553.3" x2="790" y2="553.3" stroke="#e4e3df" stroke-width="1"/>
+<text x="454" y="557.3" text-anchor="end" font-size="11" fill="#6b6a66">0.25</text>
+<line x1="460" y1="503.5" x2="790" y2="503.5" stroke="#e4e3df" stroke-width="1"/>
+<text x="454" y="507.5" text-anchor="end" font-size="11" fill="#6b6a66">0.5</text>
+<line x1="460" y1="453.7" x2="790" y2="453.7" stroke="#e4e3df" stroke-width="1"/>
+<text x="454" y="457.7" text-anchor="end" font-size="11" fill="#6b6a66">0.75</text>
+<line x1="460" y1="403.9" x2="790" y2="403.9" stroke="#e4e3df" stroke-width="1"/>
+<text x="454" y="407.9" text-anchor="end" font-size="11" fill="#6b6a66">1</text>
+<line x1="532.4" y1="384" x2="532.4" y2="614" stroke="#e4e3df" stroke-width="1"/>
+<text x="532.4" y="630" text-anchor="middle" font-size="11" fill="#6b6a66">1e6</text>
+<line x1="663.7" y1="384" x2="663.7" y2="614" stroke="#e4e3df" stroke-width="1"/>
+<text x="663.7" y="630" text-anchor="middle" font-size="11" fill="#6b6a66">1e7</text>
+<rect x="460" y="384" width="330" height="230" fill="none" stroke="#6b6a66" stroke-width="1"/>
+<text x="460" y="372" font-size="13" font-weight="600" fill="#1f1f1e">(d) 3D grid: energy vs LMAMA</text>
+<text x="625.0" y="648" text-anchor="middle" font-size="11" fill="#6b6a66">edges (base + lifted)</text>
+<text x="416" y="499.0" text-anchor="middle" font-size="11" fill="#6b6a66" transform="rotate(-90 416 499.0)">energy vs LMAMA [%] (lower = better)</text>
+<polyline points="499.5,603.0 587.3,603.0 660.3,603.0 711.3,603.0 750.5,603.0" fill="none" stroke="#2a78d6" stroke-width="2"/>
+<circle cx="499.5" cy="603.0" r="4.5" fill="#2a78d6" stroke="#2a78d6" stroke-width="1.6"/>
+<circle cx="587.3" cy="603.0" r="4.5" fill="#2a78d6" stroke="#2a78d6" stroke-width="1.6"/>
+<circle cx="660.3" cy="603.0" r="4.5" fill="#2a78d6" stroke="#2a78d6" stroke-width="1.6"/>
+<circle cx="711.3" cy="603.0" r="4.5" fill="#2a78d6" stroke="#2a78d6" stroke-width="1.6"/>
+<circle cx="750.5" cy="603.0" r="4.5" fill="#2a78d6" stroke="#2a78d6" stroke-width="1.6"/>
+<polygon points="499.5,547.7 587.3,531.4 660.3,550.7 711.3,553.2 750.5,555.3 750.5,544.6 711.3,550.5 660.3,538.6 587.3,516.0 499.5,506.1" fill="#eb6834" fill-opacity="0.12" stroke="none"/>
+<polyline points="499.5,527.0 587.3,524.0 660.3,543.4 711.3,552.1 750.5,551.6" fill="none" stroke="#eb6834" stroke-width="2"/>
+<rect x="495.5" y="523.0" width="8.1" height="8.1" fill="#eb6834" stroke="#eb6834" stroke-width="1.6"/>
+<rect x="583.2" y="520.0" width="8.1" height="8.1" fill="#eb6834" stroke="#eb6834" stroke-width="1.6"/>
+<rect x="656.3" y="539.3" width="8.1" height="8.1" fill="#eb6834" stroke="#eb6834" stroke-width="1.6"/>
+<rect x="707.2" y="548.1" width="8.1" height="8.1" fill="#eb6834" stroke="#eb6834" stroke-width="1.6"/>
+<rect x="746.4" y="547.6" width="8.1" height="8.1" fill="#eb6834" stroke="#eb6834" stroke-width="1.6"/>
+<polygon points="499.5,596.1 587.3,598.1 587.3,597.3 499.5,590.8" fill="#1baf7a" fill-opacity="0.12" stroke="none"/>
+<polyline points="499.5,594.1 587.3,597.7" fill="none" stroke="#1baf7a" stroke-width="2"/>
+<polygon points="499.5,588.9 494.3,598.2 504.7,598.2" fill="#1baf7a" stroke="#1baf7a" stroke-width="1.6"/>
+<polygon points="587.3,592.5 582.1,601.8 592.4,601.8" fill="#1baf7a" stroke="#1baf7a" stroke-width="1.6"/>
+</svg>
