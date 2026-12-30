@@ -245,7 +245,7 @@ void test_host_contraction_mapping()
         std::vector<int> host_mapping;
         int host_remaining;
         std::tie(host_mapping, host_remaining) = host_find_contraction_mapping(
-            rama_solver_detail::to_host_arrays(G), host_graph_arrays(), bisect_after);
+            rama_solver_detail::to_host_arrays(G), host_graph_arrays(), bisect_after, 0);
         test(host_mapping.size() == (size_t)rg.num_nodes, "host mapping size should equal num_nodes");
 
         // Bitwise agreement is only promised on the same backend.

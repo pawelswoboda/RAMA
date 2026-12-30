@@ -47,6 +47,9 @@ struct multicut_solver_options {
     // the remaining conflicts are cut at once by rank bisection instead of hop by hop (<= 0 = breadth-first search
     // until no conflict is left).
     int bfs_bisect_after = 20;
+    // Thresholding rounds after a frontier overflow of that breadth-first search (a memory guard) before the bisection
+    // (< 0 = up to the fixpoint, as after the iteration limit).
+    int bfs_overflow_rounds = 0;
     // GPU solver only: steps on small graphs run on the host (one CPU core), where they cost less than the launch
     // and synchronisation latency of their GPU kernels. Limits in directed edges of base + lifted graph, 0 = off.
     // host_small_edges: contraction mapping and merge loop of smaller graphs; host_tail_edges: once the graphs of
@@ -164,6 +167,10 @@ struct multicut_solver_options {
         app.add_option("--bfs-bisect-after", bfs_bisect_after,
             "MST contraction: breadth-first iterations of the conflict removal before the remaining conflicts are "
             "cut by rank bisection (<= 0 = breadth-first search until done)")
+            ->group("Primal solver");
+        app.add_option("--bfs-overflow-rounds", bfs_overflow_rounds,
+            "MST contraction: thresholding rounds after a frontier overflow of that breadth-first search before the "
+            "remaining conflicts are cut by rank bisection (< 0 = up to the fixpoint)")
             ->group("Primal solver");
         app.add_option("--host-small-edges", host_small_edges,
             "GPU solver: contraction mapping and merge loop of graphs with fewer directed edges run on the host "
@@ -319,6 +326,7 @@ struct multicut_solver_options {
             ", mean_multiplier_mm: " + std::to_string(mean_multiplier_mm) +
             ", matching_thresh_crossover_ratio: " + std::to_string(matching_thresh_crossover_ratio) +
             ", bfs_bisect_after: " + std::to_string(bfs_bisect_after) +
+            ", bfs_overflow_rounds: " + std::to_string(bfs_overflow_rounds) +
             ", host_small_edges: " + std::to_string(host_small_edges) +
             ", host_tail_edges: " + std::to_string(host_tail_edges) +
             ", max_raw_triangles: " + std::to_string(max_raw_triangles) +

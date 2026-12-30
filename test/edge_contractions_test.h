@@ -110,9 +110,11 @@ void test_all_positive()
 }
 
 // bisect_after < 0: single-argument overload (default), otherwise the BFS stops after bisect_after iterations
-// (0 = never) and the bisection cuts the remaining conflicts.
+// (0 = never) and the bisection cuts the remaining conflicts. frontier_cap > 0: the BFS also stops when a frontier
+// would grow beyond frontier_cap entries, followed by overflow_rounds thresholding rounds and the bisection.
 template<template<typename> class VectorType>
-void check_random_graph(const int num_nodes, const double edge_prob, const unsigned seed, const int bisect_after)
+void check_random_graph(const int num_nodes, const double edge_prob, const unsigned seed, const int bisect_after,
+                        const int overflow_rounds = 0, const size_t frontier_cap = 0)
 {
     RandomGraph rg = generate_random_graph(num_nodes, edge_prob, seed);
     if (rg.tails.empty())
@@ -127,6 +129,9 @@ void check_random_graph(const int num_nodes, const double edge_prob, const unsig
     int mst_size;
     if (bisect_after < 0)
         std::tie(mapping, mst_size) = find_contraction_mapping<VectorType>(G, false);
+    else if (frontier_cap > 0)
+        std::tie(mapping, mst_size) = find_contraction_mapping<VectorType>(G, Graph<VectorType>(), false, bisect_after,
+                                                                           overflow_rounds, frontier_cap);
     else
         std::tie(mapping, mst_size) = find_contraction_mapping<VectorType>(G, Graph<VectorType>(), false, bisect_after);
 
@@ -209,6 +214,19 @@ void test_random_graphs_bisection()
             for (unsigned seed = 0; seed < 3; ++seed)
                 for (const int bisect_after : {0, 1, 2, 20})
                     check_random_graph<VectorType>(n, p, 100 * seed + n, bisect_after);
+}
+
+// The same invariants when the frontier overflows (tiny caps, so that it happens on the row side in the first
+// iteration as well as later on either side), for every number of thresholding rounds after the overflow.
+template<template<typename> class VectorType>
+void test_random_graphs_frontier_overflow()
+{
+    for (const int n : {30, 100, 300})
+        for (const double p : {0.02, 0.05, 0.3})
+            for (unsigned seed = 0; seed < 3; ++seed)
+                for (const size_t cap : {1, 3, 8, 32, 200})
+                    for (const int rounds : {-1, 0, 1, 3})
+                        check_random_graph<VectorType>(n, p, 100 * seed + n + 7, 20, rounds, cap);
 }
 
 template<template<typename> class VectorType>
@@ -352,6 +370,9 @@ void run_all_edge_contractions_tests()
 
     test_random_graphs_bisection<VectorType>();
     std::cout << "test_random_graphs_bisection passed\n";
+
+    test_random_graphs_frontier_overflow<VectorType>();
+    std::cout << "test_random_graphs_frontier_overflow passed\n";
 
     test_bisection_on_long_path<VectorType>();
     std::cout << "test_bisection_on_long_path passed\n";

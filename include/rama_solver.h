@@ -202,6 +202,10 @@ host_graph_arrays to_host_arrays(const Graph<VectorType>& G)
 // duals) run on the host, where a small level costs far less than the launch, allocation and synchronisation latency
 // of its GPU steps. -1 = opts.host_tail_edges in the GPU solver and never on the host backend; a value >= 0 is taken
 // as given on both backends (0 = never: the loop on the host itself; > 0: tests of the hand-over on the CPU).
+// levels (for the multilevel local search): receives the node grouping of the levels where the number of clusters
+// has at least halved since the last recorded one, and the final clustering as the last entry - O(log n) full-size
+// mappings as in a multigrid V-cycle. The levels inside the host tail are not recorded (an input that starts below
+// host_tail_edges gets only the final clustering, i.e. the plain node-move search).
 // Returns the node mapping from base_G's nodes to the final clusters.
 template<template<typename> class VectorType>
 VectorType<int> contraction_loop(Graph<VectorType>& base_G, Graph<VectorType>& lifted_G,
@@ -230,10 +234,15 @@ VectorType<int> contraction_loop(Graph<VectorType>& base_G, Graph<VectorType>& l
         : host_edge_limit<VectorType>(opts.host_tail_edges);
     const long long host_below = host_edge_limit<VectorType>(opts.host_small_edges);
 
+    // number of clusters at the last recorded level, and whether the current clustering is recorded
+    long long last_recorded = base_G.num_nodes();
+    bool current_recorded = true;
+
     for (size_t iter = 0; base_G.num_directed_edges() > 0; ++iter)
     {
-        // The host loop records no levels and no timeline and does not know the start time of the solve.
-        if (tail_below > 0 && levels == nullptr && opts.max_time_sec < 0 && !opts.dump_timeline
+        // The host loop records no timeline and does not know the start time of the solve; its levels are not
+        // recorded (the clustering it returns is).
+        if (tail_below > 0 && opts.max_time_sec < 0 && !opts.dump_timeline
             && (long long)(base_G.num_directed_edges() + lifted_G.num_directed_edges()) < tail_below)
         {
             // the callers use the graphs after the loop only for output in verbose mode: only then they come back
@@ -245,6 +254,9 @@ VectorType<int> contraction_loop(Graph<VectorType>& base_G, Graph<VectorType>& l
             map_node_labels<VectorType>(tail_mapping, node_mapping);
             base_G = from_host_arrays<VectorType>(rest_base);
             lifted_G = from_host_arrays<VectorType>(rest_lifted);
+            // a tail that contracted nothing leaves the recorded clustering as it is
+            if (!m.empty() && *std::max_element(m.begin(), m.end()) + 1 < (int)m.size())
+                current_recorded = false;
             break;
         }
         if ((iter > 0 || dual_first) && with_dual)
@@ -299,13 +311,13 @@ VectorType<int> contraction_loop(Graph<VectorType>& base_G, Graph<VectorType>& l
             if (host_below > 0 && (long long)(base_G.num_directed_edges() + lifted_G.num_directed_edges()) < host_below)
             {
                 auto [m, n] = host_find_contraction_mapping(to_host_arrays(base_G), to_host_arrays(lifted_G),
-                                                            opts.bfs_bisect_after);
+                                                            opts.bfs_bisect_after, opts.bfs_overflow_rounds);
                 cur_node_mapping = VectorType<int>(m.begin(), m.end());
                 nr_edges_to_contract = n;
             }
             else
-                std::tie(cur_node_mapping, nr_edges_to_contract) =
-                    find_contraction_mapping<VectorType>(base_G, lifted_G, opts.verbose, opts.bfs_bisect_after);
+                std::tie(cur_node_mapping, nr_edges_to_contract) = find_contraction_mapping<VectorType>(
+                    base_G, lifted_G, opts.verbose, opts.bfs_bisect_after, opts.bfs_overflow_rounds);
 
             if (opts.verbose)
                 std::cout << "contraction " << iter << ": MST ("
@@ -390,8 +402,13 @@ VectorType<int> contraction_loop(Graph<VectorType>& base_G, Graph<VectorType>& l
                       << ", #components = " << base_G.num_nodes() << "\n";
 
         map_node_labels<VectorType>(cur_node_mapping, node_mapping);
-        if (levels)
+        current_recorded = false;
+        if (levels && 2 * (long long)base_G.num_nodes() <= last_recorded)
+        {
             levels->push_back(node_mapping);
+            last_recorded = base_G.num_nodes();
+            current_recorded = true;
+        }
 
         if (opts.dump_timeline)
         {
@@ -408,6 +425,9 @@ VectorType<int> contraction_loop(Graph<VectorType>& base_G, Graph<VectorType>& l
                 break;
         }
     }
+    // the last recorded level is the final clustering (multilevel_local_search starts one level below it)
+    if (levels && !current_recorded)
+        levels->push_back(node_mapping);
     return node_mapping;
 }
 

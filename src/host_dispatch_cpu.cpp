@@ -15,11 +15,11 @@ Graph<thrust::host_vector> make_host_graph(const host_graph_arrays& a)
 }
 
 std::tuple<std::vector<int>, int> host_find_contraction_mapping(
-    const host_graph_arrays& base, const host_graph_arrays& lifted, const int bisect_after)
+    const host_graph_arrays& base, const host_graph_arrays& lifted, const int bisect_after, const int overflow_rounds)
 {
     const Graph<thrust::host_vector> B = make_host_graph(base);
     const Graph<thrust::host_vector> L = lifted.tails.empty() ? Graph<thrust::host_vector>() : make_host_graph(lifted);
-    auto [m, n] = find_contraction_mapping<thrust::host_vector>(B, L, false, bisect_after);
+    auto [m, n] = find_contraction_mapping<thrust::host_vector>(B, L, false, bisect_after, overflow_rounds);
     return {std::vector<int>(m.begin(), m.end()), n};
 }
 

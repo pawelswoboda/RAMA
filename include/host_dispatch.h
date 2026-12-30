@@ -16,7 +16,7 @@ struct host_graph_arrays {
 
 // find_contraction_mapping on the host: (node mapping, number of remaining MST edges)
 std::tuple<std::vector<int>, int> host_find_contraction_mapping(
-    const host_graph_arrays& base, const host_graph_arrays& lifted, int bisect_after);
+    const host_graph_arrays& base, const host_graph_arrays& lifted, int bisect_after, int overflow_rounds);
 
 // The contraction loop on the host: node mapping. Without dual: greedy merging on the given costs. With dual: the rest
 // of a contraction loop (dual_first: the dual also runs in the first iteration; matching: 1 on, 0 off, -1 as at the

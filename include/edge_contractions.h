@@ -136,6 +136,21 @@ bool expand_frontier(
     if (f.size() == 0)
         return true;
 
+    // The total in 64 bit first: the int offsets below would wrap for a frontier beyond 2^31 entries (hub clusters),
+    // and a wrapped total could pass the size check with wrong offsets.
+    {
+        const int* row_offsets_ptr = thrust::raw_pointer_cast(mst_row_offsets.data());
+        auto first = thrust::make_zip_iterator(thrust::make_tuple(f.nodes.begin(), f.parent_nodes.begin()));
+        const long long total = thrust::transform_reduce(first, first + f.size(),
+            [row_offsets_ptr] EC_HOST_DEVICE (const thrust::tuple<int, int>& t) -> long long {
+                const int v = thrust::get<0>(t);
+                return (long long)(row_offsets_ptr[v + 1] - row_offsets_ptr[v] - (thrust::get<1>(t) != -1 ? 1 : 0));
+            }, 0LL, thrust::plus<long long>());
+        if ((unsigned long long)total > (unsigned long long)max_size
+            || total > (long long)std::numeric_limits<int>::max())
+            return false;
+    }
+
     // Output offsets: every frontier node expands to its MST neighbours except its parent (seeds have parent -1)
     VectorType<int> v_frontier_offsets(f.size() + 1, 0);
     {
@@ -683,12 +698,17 @@ int cut_bottlenecks_by_bisection(
 // lifted_G: if provided, negative lifted edges are also treated as repulsive seeds.
 // bisect_after: the BFS conflict removal runs at most this many iterations; the conflicts that are still valid then
 // are cut at their bottleneck edges by rank bisection. <= 0: BFS until no conflict is valid. With bisect_after > 0 the
-// BFS also hands over when a frontier would grow beyond 2^24 entries: every conflict carries a whole ring of its
-// tree (about 100 bytes per entry with the sort in filter_cycles), and hundreds of thousands of conflicts in large
+// BFS also hands over when a frontier would grow beyond frontier_cap entries: every conflict carries a whole ring of
+// its tree (about 100 bytes per entry with the sort in filter_cycles), and hundreds of thousands of conflicts in large
 // trees would otherwise outgrow the GPU memory (CREMI blocks with 15M nodes).
+// overflow_rounds: thresholding rounds after such a frontier overflow before the bisection (< 0: up to the fixpoint,
+// as after the iteration limit). The cap is a memory guard; with 0 it changes only how the conflicts are cut, not
+// which forest edges are kept. Thresholding to the fixpoint there strips the forest to a few edges per level on large
+// graphs with hub clusters (lifted 3D grids with 2M nodes: ~0.01% of the forest contracted on most levels).
 template<template<typename> class VectorType>
 std::tuple<VectorType<int>, int> find_contraction_mapping(
-    const Graph<VectorType>& G, const Graph<VectorType>& lifted_G, bool verbose = true, int bisect_after = 20)
+    const Graph<VectorType>& G, const Graph<VectorType>& lifted_G, bool verbose = true, int bisect_after = 20,
+    int overflow_rounds = 0, size_t frontier_cap = size_t(1) << 24)
 {
     MEASURE_CUMULATIVE_FUNCTION_EXECUTION_TIME;
 
@@ -817,7 +837,8 @@ std::tuple<VectorType<int>, int> find_contraction_mapping(
             row_frontier, col_frontier, num_nodes);
     };
     int itr = 0;
-    const size_t frontier_cap = bisect_after > 0 ? size_t(1) << 24 : std::numeric_limits<size_t>::max();
+    const size_t cap = bisect_after > 0 ? frontier_cap : std::numeric_limits<size_t>::max();
+    bool overflow = false;
     while (num_rep_valid > 0 && mst_tails.size() > 0 && (bisect_after <= 0 || itr < bisect_after))
     {
         if (itr % 5 == 0 && !threshold_stable)
@@ -835,8 +856,11 @@ std::tuple<VectorType<int>, int> find_contraction_mapping(
             std::cout << "Conflicted cycle removal MST, Iteration: " << itr
                       << ", # MST edges " << mst_tails.size()
                       << ", # Repulsive edges  " << num_rep_valid << "\n";
-        if (!ec_detail::expand_frontier<VectorType>(row_frontier, mst_offsets, mst_heads, mst_costs, frontier_cap))
+        if (!ec_detail::expand_frontier<VectorType>(row_frontier, mst_offsets, mst_heads, mst_costs, cap))
+        {
+            overflow = true;
             break;
+        }
         bool any_removed = ec_detail::filter_cycles<VectorType>(
             row_frontier, col_frontier, mst_tails, mst_heads, mst_costs);
         if (any_removed)
@@ -849,8 +873,11 @@ std::tuple<VectorType<int>, int> find_contraction_mapping(
             std::cout << "Conflicted cycle removal MST, Iteration: " << itr
                       << ", # MST edges " << mst_tails.size()
                       << ", # Repulsive edges  " << num_rep_valid << "\n";
-        if (!ec_detail::expand_frontier<VectorType>(col_frontier, mst_offsets, mst_heads, mst_costs, frontier_cap))
+        if (!ec_detail::expand_frontier<VectorType>(col_frontier, mst_offsets, mst_heads, mst_costs, cap))
+        {
+            overflow = true;
             break;
+        }
         any_removed = ec_detail::filter_cycles<VectorType>(
             row_frontier, col_frontier, mst_tails, mst_heads, mst_costs);
         if (any_removed)
@@ -872,12 +899,22 @@ std::tuple<VectorType<int>, int> find_contraction_mapping(
         VectorType<int>().swap(pos_heads);
         VectorType<float>().swap(pos_costs);
 
-        // A long BFS thresholds every 5 iterations while a conflict is valid, i.e. practically up to the fixpoint
-        // of the thresholding. Do the same without the BFS steps in between; like the loop, stop as soon as no
-        // conflict is valid. This terminates: the most expensive edge is never below 0.9 * mean.
-        while (num_rep_valid > 0 && ec_detail::filter_by_thresholding<VectorType>(mst_tails, mst_heads, mst_costs))
+        // After the iteration limit: a long BFS thresholds every 5 iterations while a conflict is valid, i.e.
+        // practically up to the fixpoint of the thresholding. Do the same without the BFS steps in between; like the
+        // loop, stop as soon as no conflict is valid. This terminates: the most expensive edge is never below
+        // 0.9 * mean. After a frontier overflow at most overflow_rounds rounds (see above).
+        if (verbose && overflow)
+            std::cout << "Conflicted cycle removal MST, frontier overflow at iteration " << itr << ", "
+                      << num_rep_valid << " conflicts, # MST edges " << mst_tails.size() << "\n";
+        int rounds_left = overflow ? overflow_rounds : -1;
+        while (num_rep_valid > 0 && rounds_left != 0
+               && ec_detail::filter_by_thresholding<VectorType>(mst_tails, mst_heads, mst_costs))
+        {
             num_rep_valid = ec_detail::filter_conflicts_by_cc<VectorType>(
                 cc_labels, mst_tails, mst_heads, rep_tails, rep_heads, num_nodes);
+            if (rounds_left > 0)
+                --rounds_left;
+        }
         if (num_rep_valid > 0)
         {
             int num_rounds = 0;
@@ -912,8 +949,8 @@ std::tuple<VectorType<int>, int> find_contraction_mapping(
 // Explicit instantiation declarations.
 extern template
 std::tuple<thrust::host_vector<int>, int>
-find_contraction_mapping<thrust::host_vector>(const Graph<thrust::host_vector>&, const Graph<thrust::host_vector>&, bool, int);
+find_contraction_mapping<thrust::host_vector>(const Graph<thrust::host_vector>&, const Graph<thrust::host_vector>&, bool, int, int, size_t);
 
 extern template
 std::tuple<thrust::device_vector<int>, int>
-find_contraction_mapping<thrust::device_vector>(const Graph<thrust::device_vector>&, const Graph<thrust::device_vector>&, bool, int);
+find_contraction_mapping<thrust::device_vector>(const Graph<thrust::device_vector>&, const Graph<thrust::device_vector>&, bool, int, int, size_t);

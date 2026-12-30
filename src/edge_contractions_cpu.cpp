@@ -5,4 +5,4 @@
 
 template
 std::tuple<thrust::host_vector<int>, int>
-find_contraction_mapping<thrust::host_vector>(const Graph<thrust::host_vector>&, const Graph<thrust::host_vector>&, bool, int);
+find_contraction_mapping<thrust::host_vector>(const Graph<thrust::host_vector>&, const Graph<thrust::host_vector>&, bool, int, int, size_t);
